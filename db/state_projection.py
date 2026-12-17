@@ -6,7 +6,17 @@ import unicodedata
 from typing import Any
 
 def _norm(value: Any) -> str:
-    return str(value or "").strip()
+    if value is None:
+        return ""
+    try:
+        if value != value:  # NaN
+            return ""
+    except Exception:
+        pass
+    text = str(value).strip()
+    if text.lower() in {"nan", "none", "nat"}:
+        return ""
+    return text
 
 
 def _normalizar_glosa(texto: object) -> str:

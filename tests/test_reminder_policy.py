@@ -37,3 +37,27 @@ def test_indices_recordatorio_force_resend():
         df, "Estado_Recepcion", "Recordatorios Enviados", force_resend=True
     )
     assert len(idx) == 1
+
+
+def test_indices_recordatorio_omite_aviso_del_paso_5():
+    df = pd.DataFrame(
+        {
+            "Estado_Recepcion": ["NO RECIBIDO", "NO RECIBIDO", "RECIBIDO"],
+            "Recordatorios Enviados": [0, 0, 0],
+            "Observacion_Descartes": ["", "", ""],
+            "Correo_Recepcion_Enviado": ["✅ Enviado (observación/reenvío)", "", ""],
+        }
+    )
+    idx = reminder_policy.indices_recordatorio(
+        df, "Estado_Recepcion", "Recordatorios Enviados", force_resend=False
+    )
+    assert set(idx.tolist()) == {1}
+    forced = reminder_policy.indices_recordatorio(
+        df, "Estado_Recepcion", "Recordatorios Enviados", force_resend=True
+    )
+    assert set(forced.tolist()) == {0, 1}
+    resumen = reminder_policy.resumen_recordatorios(
+        df, "Estado_Recepcion", "Recordatorios Enviados"
+    )
+    assert resumen["cand_1"] == 1
+    assert resumen["cand_reiterados"] == 1

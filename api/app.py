@@ -59,7 +59,9 @@ def _configure_access_logger() -> None:
     if _ACCESS_LOGGER.handlers:
         return
     raiz = get_setting("BH_RAIZ", os.getcwd())
-    log_path = get_setting("BH_API_ACCESS_LOG_PATH", os.path.join(raiz, ".logs", "api_access.jsonl"))
+    log_path = get_setting("BH_API_ACCESS_LOG_PATH", "").strip()
+    if not log_path:
+        log_path = os.path.join(raiz, ".logs", "api_access.jsonl")
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
     handler = logging.FileHandler(log_path, encoding="utf-8")
     handler.setFormatter(_AccessJsonFormatter())

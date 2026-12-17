@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 import time
-from typing import Any
+from typing import Any, Callable
 
 import config
 import email_outbox
@@ -19,6 +20,9 @@ from interaction.port import InteractionPort, PromptRequest
 from interaction.types import InteractionKind, SupervisionMode
 from outlook_utils import conectar_outlook_app
 import bh_outlook_mail
+
+_CONFIRM_TIMEOUT_S = 20.0
+_MAX_UNCONFIRMED_STREAK = 3
 
 _parse_recordatorio_count = reminder_policy.parse_recordatorio_count
 
@@ -40,7 +44,12 @@ def filas_sin_correo_valido(df, indices) -> list[dict[str, Any]]:
     for idx in indices:
         raw = df.at[idx, "Email_Docente"] if has_email else ""
         email = utils.email_from_cell(raw)
-        if utils.validar_email(email):
+        motivo = ""
+        if not utils.validar_email(email):
+            motivo = "formato"
+        elif utils.dominio_correo_estado(email) is False:
+            motivo = "dominio"
+        if not motivo:
             continue
         out.append(
             {
@@ -49,6 +58,7 @@ def filas_sin_correo_valido(df, indices) -> list[dict[str, Any]]:
                 "name": str(df.at[idx, "NAME"]) if has_name else "",
                 "emplid": str(df.at[idx, "EMPLID"]) if has_emplid else "",
                 "email": email or "(vacío)",
+                "motivo": motivo,
             }
         )
     return out
@@ -66,7 +76,13 @@ def announce_invalid_emails(ui: InteractionPort, df, indices) -> list[dict[str, 
     )
     ui.table(
         "Sin correo válido (no se envían)",
-        [(f"{it['name']} ({it['emplid']})", it["email"]) for it in invalidos],
+        [
+            (
+                f"{it['name']} ({it['emplid']})",
+                it["email"] + (" · dominio inexistente" if it.get("motivo") == "dominio" else ""),
+            )
+            for it in invalidos
+        ],
     )
     return invalidos
 
@@ -152,9 +168,10 @@ def enviar_correos(
     horario_recepcion: str | None = None,
     fecha_limite_recordatorio: str | None = None,
     horario_recordatorio: str | None = None,
+    persist_excel: Callable[[], bool] | None = None,
 ) -> dict[str, int]:
-    """Envía correos; devuelve contadores {sent, skipped, failed, omitted}."""
-    stats = {"sent": 0, "skipped": 0, "failed": 0, "omitted": 0}
+    """Envía correos; devuelve contadores {sent, skipped, failed, omitted, unconfirmed}."""
+    stats = {"sent": 0, "skipped": 0, "failed": 0, "omitted": 0, "unconfirmed": 0}
     if not allow_send or len(indices) == 0:
         return stats
 
@@ -163,6 +180,13 @@ def enviar_correos(
     tipo_envio_db = "SOLICITUD" if tipo == "original" else "RECORDATORIO"
     stage_id = f"script1.mail_send.{tipo}"
     total = len(indices)
+    unconfirmed_streak = 0
+
+    def _persist() -> None:
+        if persist_excel is None:
+            return
+        if not persist_excel():
+            ui.log("No se pudo guardar la marca en el Excel tras este correo.", level="error")
 
     for pos, idx in enumerate(indices, start=1):
         ui.progress(pos, total, label=f"Enviando ({tipo})")
@@ -204,16 +228,18 @@ def enviar_correos(
                 cc_list.append(email_dp)
             cc_combined = "; ".join(cc_list)
 
-            if not utils.validar_email(email):
-                df.at[idx, columna_envio] = f"❌ Correo inválido ({tipo})"
+            dominio_ok = utils.dominio_correo_estado(email) if utils.validar_email(email) else False
+            if not utils.validar_email(email) or dominio_ok is False:
+                motivo = "dominio inexistente" if dominio_ok is False and utils.validar_email(email) else "inválido"
+                df.at[idx, columna_envio] = f"❌ Correo {motivo} ({tipo})"
                 nombre = str(nombre_completo or "").strip() or "(sin nombre)"
                 rut = str(rut_docente or "").strip()
                 ui.log(
-                    f"Correo inválido ({tipo}) fila {idx + 1}: {nombre} ({rut}) — "
-                    f"{email or '(vacío)'}",
+                    f"Correo {motivo} ({tipo}) fila {idx + 1}: {nombre} ({rut})",
                     level="warning",
                 )
                 stats["failed"] += 1
+                _persist()
                 continue
 
             if tipo == "recordatorio":
@@ -237,11 +263,12 @@ def enviar_correos(
                 label = "provisionado" if es_glosa_provisionado(glosa) else tipo
                 df.at[idx, columna_envio] = f"⏭ Omitido por idempotencia ({label})"
                 ui.log(
-                    f"Omitido (idempotencia): {email} RUT razón {rut_razon}"
+                    f"Omitido (idempotencia): fila {idx + 1} RUT razón {rut_razon}"
                     + (" [provisionado]" if es_glosa_provisionado(glosa) else ""),
                     level="warning",
                 )
                 stats["omitted"] += 1
+                _persist()
                 continue
 
             preview = _mail_preview_payload(
@@ -274,7 +301,7 @@ def enviar_correos(
                     continue
 
             if mail_ledger.report_attempt("script1.mail_attempt", item_key):
-                logging.warning(f"Reintento detectado (solo reporte): {item_key}")
+                logging.warning("Reintento detectado (solo reporte): fila %s", idx + 1)
 
             if outbox_ids_by_index is not None and idx in outbox_ids_by_index:
                 ob_id = outbox_ids_by_index[idx]
@@ -293,10 +320,22 @@ def enviar_correos(
                 max_attempts=3,
                 base_delay_s=2.0,
                 backoff_factor=1.5,
-                log_context=f"script1 {tipo} {item_key}",
+                log_context=f"script1 {tipo} fila {idx + 1}",
             )
 
-            if enviado:
+            confirmado = True
+            if enviado and sys.platform == "darwin":
+                import outlook_mac
+
+                confirmado = outlook_mac.wait_until_sent(
+                    asunto,
+                    email,
+                    require_attachment=(tipo == "original"),
+                    timeout_s=_CONFIRM_TIMEOUT_S,
+                )
+
+            if enviado and confirmado:
+                unconfirmed_streak = 0
                 mail_ledger.mark_outbox_sent(ob_id)
                 if tipo == "original":
                     df.at[idx, columna_envio] = "✅ Enviado (original)"
@@ -306,8 +345,9 @@ def enviar_correos(
                     df.at[idx, "Recordatorios Enviados"] = new_count
                     df.at[idx, columna_envio] = f"✅ Enviado (recordatorio #{new_count})"
                 mail_ledger.mark_sent(stage_id, item_key, details=f"asunto={asunto}")
-                ui.log(f"Correo ({tipo}) enviado a {email} (fila {idx + 1})", level="success")
-                ui.emit("mail.sent", {"index": int(idx), "email": email, "tipo": tipo})
+                ui.log(f"Correo ({tipo}) confirmado en Elementos enviados (fila {idx + 1})", level="success")
+                ui.emit("mail.sent", {"index": int(idx), "tipo": tipo})
+                _persist()
                 email_repository.save_email_event(
                     tipo_envio=tipo_envio_db,
                     to_email=email,
@@ -317,11 +357,36 @@ def enviar_correos(
                     periodo_label=f"{año}-{mes}",
                 )
                 stats["sent"] += 1
+            elif enviado:
+                # El envío pudo salir, pero Enviados todavía no lo muestra.
+                # Se registra para no reenviar a ciegas y se detiene el lote si se repite.
+                unconfirmed_streak += 1
+                mail_ledger.mark_outbox_sent(ob_id)
+                mail_ledger.mark_sent(stage_id, item_key, details="pendiente de confirmar")
+                df.at[idx, columna_envio] = f"⏳ Pendiente de confirmar en Outlook ({tipo})"
+                ui.log(
+                    f"Correo ({tipo}) salió de Outlook pero Elementos enviados aún no lo muestra "
+                    f"(fila {idx + 1}). No se reenvía.",
+                    level="warning",
+                )
+                ui.emit("mail.unconfirmed", {"index": int(idx), "tipo": tipo})
+                stats["unconfirmed"] += 1
+                _persist()
+                if unconfirmed_streak >= _MAX_UNCONFIRMED_STREAK:
+                    ui.log(
+                        "Se detiene el lote: Outlook no está confirmando los envíos en Elementos enviados. "
+                        "Espera a que termine de sincronizar y vuelve a ejecutar el paso. "
+                        "Las filas pendientes de confirmar no se reenvían solas.",
+                        level="error",
+                    )
+                    break
             else:
+                unconfirmed_streak = 0
                 mail_ledger.mark_outbox_failed(ob_id, "No se pudo enviar después de 3 intentos")
                 df.at[idx, columna_envio] = f"❌ Error envío ({tipo})"
-                ui.log(f"Error envío ({tipo}) a {email} (fila {idx + 1})", level="error")
-                ui.emit("mail.failed", {"index": int(idx), "email": email, "tipo": tipo})
+                ui.log(f"Error envío ({tipo}) fila {idx + 1}", level="error")
+                ui.emit("mail.failed", {"index": int(idx), "tipo": tipo})
+                _persist()
                 email_repository.save_email_event(
                     tipo_envio=tipo_envio_db,
                     to_email=email,
@@ -341,5 +406,99 @@ def enviar_correos(
             df.at[idx, columna_envio] = f"❌ Error: {e} ({tipo})"
             ui.log(f"Fila {idx + 1}: {e} ({tipo})", level="error")
             stats["failed"] += 1
+            _persist()
 
     return stats
+
+
+def _asunto_fila(df, idx, tipo: str) -> str:
+    row = df.loc[idx]
+    mes = str(row["MONTH"]).upper()
+    año = int(row["YEAR"])
+    return templates.generar_asunto_solicitud(tipo, mes, año, row["EMPLID"], row["NAME"])
+
+
+def reconciliar_rebotes(ui: InteractionPort, df, *, tipo: str = "original") -> int:
+    """Marca como rebote las filas cuyo destinatario volvió como no entregado."""
+    if sys.platform != "darwin" or df is None or "Email_Docente" not in df.columns:
+        return 0
+    import outlook_mac
+
+    fallos = outlook_mac.list_delivery_failures()
+    if fallos is None:
+        ui.log("No se pudieron leer los rebotes de Outlook.", level="warning")
+        return 0
+    if not fallos:
+        return 0
+
+    columna = "Correo Enviado"
+    if columna not in df.columns:
+        df[columna] = ""
+    stage_id = f"script1.mail_send.{tipo}"
+    marcadas = 0
+    for idx in df.index:
+        email = utils.email_from_cell(df.at[idx, "Email_Docente"]).lower()
+        if not email:
+            continue
+        try:
+            asunto = _asunto_fila(df, idx, tipo)
+        except Exception:
+            continue
+        hit = False
+        for fallo in fallos:
+            blob = f"{fallo.get('subject') or ''}\n{fallo.get('body') or ''}".lower()
+            if asunto.lower() in blob and email in blob:
+                hit = True
+                break
+        if not hit:
+            continue
+        marca = str(df.at[idx, columna] or "")
+        if "rebote" in marca.lower():
+            continue
+        df.at[idx, columna] = f"❌ Rebote ({tipo})"
+        rut_razon = df.at[idx, "RUT RAZON"] if "RUT RAZON" in df.columns else ""
+        item_key = build_mail_item_key(
+            int(df.at[idx, "YEAR"]),
+            str(df.at[idx, "MONTH"]),
+            df.at[idx, "EMPLID"],
+            rut_razon,
+            email,
+            glosa=df.at[idx, "GLOSA"] if "GLOSA" in df.columns else None,
+        )
+        mail_ledger.clear_sent(stage_id, item_key)
+        nombre = str(df.at[idx, "NAME"] or "").strip() or "(sin nombre)"
+        ui.log(
+            f"Rebote ({tipo}) fila {int(idx) + 1}: {nombre}. Corrige el correo en Docentes y vuelve a enviar solo esa fila.",
+            level="error",
+        )
+        marcadas += 1
+    if marcadas:
+        ui.log(f"{marcadas} fila(s) quedaron como rebote y ya no figuran como enviadas.", level="error")
+    return marcadas
+
+
+def reconciliar_pendientes_confirmacion(ui: InteractionPort, df, *, tipo: str = "original") -> int:
+    """Si Enviados ya muestra un correo que había quedado pendiente, lo marca enviado."""
+    if sys.platform != "darwin" or df is None or "Correo Enviado" not in df.columns:
+        return 0
+    import outlook_mac
+
+    confirmadas = 0
+    for idx in df.index:
+        marca = str(df.at[idx, "Correo Enviado"] or "").lower()
+        if "pendiente de confirmar" not in marca:
+            continue
+        email = utils.email_from_cell(df.at[idx, "Email_Docente"]) if "Email_Docente" in df.columns else ""
+        try:
+            asunto = _asunto_fila(df, idx, tipo)
+        except Exception:
+            continue
+        if outlook_mac.sent_message_status(asunto, email, require_attachment=(tipo == "original")) != "ready":
+            continue
+        if tipo == "original":
+            df.at[idx, "Correo Enviado"] = "✅ Enviado (original)"
+        else:
+            df.at[idx, "Correo Enviado"] = "✅ Enviado (recordatorio)"
+        ui.log(f"Confirmado en Elementos enviados: fila {int(idx) + 1}", level="success")
+        confirmadas += 1
+    return confirmadas

@@ -6,7 +6,7 @@ import { Button } from "@/shared/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/shared/ui/card";
 import { DateInput } from "@/shared/ui/date-input";
 import type { UseQueryResult } from "@tanstack/react-query";
-import { isSessionRunning, useInteractiveSession } from "./use-interactive-session";
+import { isSessionRunning, useInteractiveSession, useRestoreLastSession } from "./use-interactive-session";
 import { usePeriodOperationGuard } from "../period-operation-context";
 import { ActiveSessionCard, SessionDoneCard } from "./session-recovery-cards";
 import { OutlookHealthBanner, outlookBlocksStart } from "./outlook-health-banner";
@@ -38,11 +38,19 @@ export function Stage2InteractivePanel({
     error,
     activeSessionId,
     startSession,
+    restoreLastSession,
     attachToSession,
     cancelSessionById,
     respond,
     cancelSession,
   } = useInteractiveSession(baseUrl, apiKey);
+  useRestoreLastSession(
+    restoreLastSession,
+    2,
+    selectedPeriod.year,
+    selectedPeriod.month_name,
+    session
+  );
   const [fechaInicio, setFechaInicio] = useState(monthDefaults.inicio);
   const [fechaFin, setFechaFin] = useState(monthDefaults.fin);
   const [dryRun, setDryRun] = useState(false);
@@ -63,7 +71,12 @@ export function Stage2InteractivePanel({
   const logs = events.filter((e) => e.type === "log");
   const filesSaved = events.filter((e) => e.type === "file.saved").length;
   const summary = [...events].reverse().find((e) => e.type === "session.summary");
-  const done = session?.status === "completed" || Boolean(summary);
+  const savedCount = Number(
+    (summary?.payload as { guardados?: number } | undefined)?.guardados ?? filesSaved
+  );
+  const failed = session?.status === "failed";
+  const done = session?.status === "completed" && savedCount > 0;
+  const finishedEmpty = session?.status === "completed" && savedCount === 0;
   const running = isSessionRunning(session?.status);
 
   const choiceOptions =
@@ -254,6 +267,19 @@ export function Stage2InteractivePanel({
         />
       )}
 
+      {failed && (
+        <p className="text-sm text-danger">
+          El paso 2 no terminó bien. No sigas al paso 3 hasta volver a bajar las boletas.
+        </p>
+      )}
+
+      {finishedEmpty && (
+        <p className="text-sm text-warning">
+          El paso 2 terminó sin guardar PDF ni XML. Revisa el registro: si Outlook no leyó la
+          bandeja, vuelve a ejecutarlo.
+        </p>
+      )}
+
       {done && (
         <SessionDoneCard
           title="Boletas en la carpeta del mes"
@@ -343,7 +369,7 @@ export function Stage2InteractivePanel({
           <div className="font-mono text-xs max-h-64 overflow-y-auto space-y-0.5 bg-muted/20 rounded p-2">
             {logs.length === 0 && <p className="text-muted-foreground">Sin eventos aún.</p>}
             {logs.map((e) => (
-              <div key={e.seq}>{String(e.payload.message ?? "")}</div>
+              <div key={e.seq}>{String(e.payload?.message ?? "")}</div>
             ))}
           </div>
         </CardContent>

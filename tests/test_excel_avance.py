@@ -120,6 +120,165 @@ def test_solicitud_field_reads_name_from_snapshot():
     assert _solicitud_field({"NAME": ""}, "NAME") == ""
 
 
+def test_excel_avance_con_db_igual_lee_solicitud_local(tmp_path: Path, monkeypatch):
+    month_dir = tmp_path / "2026" / "Diciembre"
+    month_dir.mkdir(parents=True)
+    df = pd.DataFrame(
+        [
+            {
+                "NAME": "Ana",
+                "Estado_Recepcion": "",
+                "Correo Enviado": "✅ Enviado (original)",
+                "Recordatorios Enviados": "",
+                "Observaciones_XML": "",
+            }
+        ]
+    )
+    with pd.ExcelWriter(month_dir / "Solicitud.xlsx", engine="openpyxl") as writer:
+        df.to_excel(writer, sheet_name="Solicitud", index=False)
+
+    monkeypatch.setattr("stage_operations.config.RAIZ", str(tmp_path))
+    monkeypatch.setattr("stage_operations.get_bool_setting", lambda *a, **k: True)
+
+    def _db_should_not_run(*_a, **_k):
+        raise AssertionError("con Solicitud.xlsx local, Avance no debe leer la base")
+
+    monkeypatch.setattr("stage_operations._excel_avance_from_db", _db_should_not_run)
+    out = excel_avance(2026, "Diciembre")
+    assert out["correo_solicitud"]["enviado"] == 1
+    assert out["recepcion"]["pendiente"] == 1
+    assert out["rows"][0]["correo_enviado"] == "✅ Enviado (original)"
+
+
+def _write_boleta(folder: Path, stem: str, *, emisor: str, receptor: str, dv: str, monto: str, glosa: str) -> None:
+    (folder / f"{stem}.xml").write_text(
+        f"""<?xml version="1.0" encoding="UTF-8"?>
+<root>
+  <rutEmisor>{emisor}</rutEmisor>
+  <rutReceptor>{receptor}</rutReceptor>
+  <dvReceptor>{dv}</dvReceptor>
+  <totalHonorarios>{monto}</totalHonorarios>
+  <descripcionLinea>{glosa}</descripcionLinea>
+</root>
+""",
+        encoding="utf-8",
+    )
+    (folder / f"{stem}.pdf").write_bytes(b"%PDF")
+
+
+def test_excel_avance_muestra_boletas_bajadas_antes_del_paso_3(tmp_path: Path, monkeypatch):
+    month_dir = tmp_path / "2026" / "Diciembre"
+    month_dir.mkdir(parents=True)
+    _write_boleta(
+        month_dir,
+        "bhe_123456789-10",
+        emisor="12345678-9",
+        receptor="65175242",
+        dv="6",
+        monto="25000",
+        glosa="Honorarios",
+    )
+    _write_boleta(
+        month_dir,
+        "bhe_987654321-11",
+        emisor="98765432-1",
+        receptor="65175242",
+        dv="6",
+        monto="18000",
+        glosa="Honorarios PROVISIONADO",
+    )
+    df = pd.DataFrame(
+        [
+            {
+                "NAME": "Ana",
+                "RUT_SIN_DV": "12345678-9",
+                "RUT RAZON": "65175242-6",
+                "GLOSA": "Honorarios",
+                "CUS_TOT_HON": 25000,
+                "Estado_Recepcion": "",
+                "Correo Enviado": "✅ Enviado (original)",
+            },
+            {
+                "NAME": "Beto",
+                "RUT_SIN_DV": "98765432-1",
+                "RUT RAZON": "65175242-6",
+                "GLOSA": "Honorarios",
+                "CUS_TOT_HON": 18000,
+                "Estado_Recepcion": "",
+                "Correo Enviado": "✅ Enviado (original)",
+            },
+            {
+                "NAME": "Cata",
+                "RUT_SIN_DV": "11111111-1",
+                "RUT RAZON": "65175242-6",
+                "GLOSA": "Honorarios",
+                "CUS_TOT_HON": 9000,
+                "Estado_Recepcion": "",
+                "Correo Enviado": "✅ Enviado (original)",
+            },
+        ]
+    )
+    with pd.ExcelWriter(month_dir / "Solicitud.xlsx", engine="openpyxl") as writer:
+        df.to_excel(writer, sheet_name="Solicitud", index=False)
+
+    monkeypatch.setattr("stage_operations.config.RAIZ", str(tmp_path))
+    monkeypatch.setattr("stage_operations.get_bool_setting", lambda *a, **k: True)
+    out = excel_avance(2026, "Diciembre")
+    assert out["recepcion"]["recibido"] == 1
+    assert out["recepcion"]["recibido_con_error"] == 1
+    assert out["recepcion"]["pendiente"] == 1
+    assert out["recepcion"]["no_recibido"] == 0
+    assert out["rows"][0]["estado_recepcion"] == "RECIBIDO"
+    assert out["rows"][0]["archivo_xml"] == "bhe_123456789-10.xml"
+    assert out["rows"][0]["numero_boleta_xml"]
+    assert out["rows"][1]["estado_recepcion"] == "RECIBIDO CON ERROR"
+    assert out["rows"][2]["estado_recepcion"] == ""
+    assert out["xml_extract"]["con_archivo"] == 2
+    assert out["xml_extract"]["pendiente"] == 3
+
+
+def test_excel_avance_cuenta_aviso_recepcion_como_recordatorio(tmp_path: Path, monkeypatch):
+    month_dir = tmp_path / "2026" / "Diciembre"
+    month_dir.mkdir(parents=True)
+    df = pd.DataFrame(
+        [
+            {
+                "NAME": "Ana",
+                "Estado_Recepcion": "RECIBIDO",
+                "Correo Enviado": "✅ Enviado (original)",
+                "Recordatorios Enviados": 0,
+                "Correo_Recepcion_Enviado": "✅ Enviado (confirmación)",
+                "Observacion_Descartes": "",
+            },
+            {
+                "NAME": "Beto",
+                "Estado_Recepcion": "NO RECIBIDO",
+                "Correo Enviado": "✅ Enviado (original)",
+                "Recordatorios Enviados": 0,
+                "Correo_Recepcion_Enviado": "✅ Enviado (observación/reenvío)",
+                "Observacion_Descartes": "",
+            },
+            {
+                "NAME": "Cata",
+                "Estado_Recepcion": "NO RECIBIDO",
+                "Correo Enviado": "✅ Enviado (original)",
+                "Recordatorios Enviados": 0,
+                "Correo_Recepcion_Enviado": "✅ Enviado (observación/reenvío)",
+                "Observacion_Descartes": "Boleta de otro mes",
+            },
+        ]
+    )
+    df.to_excel(month_dir / "Solicitud.xlsx", index=False)
+    monkeypatch.setattr("stage_operations.config.RAIZ", str(tmp_path))
+    monkeypatch.setattr("stage_operations.get_bool_setting", lambda *a, **k: False)
+    out = excel_avance(2026, "Diciembre")
+    assert out["correo_recepcion"]["confirmacion"] == 1
+    assert out["correo_recepcion"]["recordatorio"] == 1
+    assert out["correo_recepcion"]["observacion"] == 1
+    assert out["recordatorios"]["con_recordatorio"] == 1
+    assert out["rows"][1]["recordatorios"] == "1"
+
+
 def test_excel_avance_missing_file(tmp_path: Path, monkeypatch):
     (tmp_path / "2026" / "Julio").mkdir(parents=True)
     monkeypatch.setattr("stage_operations.config.RAIZ", str(tmp_path))

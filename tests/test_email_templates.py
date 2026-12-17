@@ -39,8 +39,7 @@ class TestEmailTemplatesPlazo(unittest.TestCase):
                 mes="mayo",
                 año=2026,
             )
-            self.assertIn("5 Enero 2026", html)
-            self.assertIn("18:30", html)
+            self.assertIn("5 Enero 2026 a las 18:30", html)
             self.assertNotIn("1 Enero 2026", html)
         finally:
             config.ULT_FECHA_RECEPCION = prev_fecha

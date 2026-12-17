@@ -52,6 +52,14 @@ class TestStateProjection(unittest.TestCase):
             "ERROR",
         )
 
+    def test_recepcion_vacia_o_nan_no_es_error(self):
+        status, reason, _mode = classify_recepcion_status({"Estado_Recepcion": ""})
+        self.assertEqual(status, "NO_RECIBIDO")
+        self.assertEqual(reason, "sin_estado")
+        status_nan, reason_nan, _mode_nan = classify_recepcion_status({"Estado_Recepcion": float("nan")})
+        self.assertEqual(status_nan, "NO_RECIBIDO")
+        self.assertEqual(reason_nan, "sin_estado")
+
     def test_mail_status(self):
         self.assertEqual(classify_mail_recepcion_status({"Correo_Recepcion_Enviado": ""}), "PENDIENTE")
         self.assertEqual(

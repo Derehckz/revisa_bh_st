@@ -1,9 +1,10 @@
-"""Conexión COM a Outlook (Windows)."""
+"""Conexión a Outlook: COM en Windows, automatización en macOS."""
 from __future__ import annotations
 
 import logging
 import os
 import subprocess
+import sys
 import time
 from datetime import datetime
 from typing import Callable
@@ -30,7 +31,15 @@ def _ensure_com_initialized() -> None:
         logging.debug("CoInitialize: %s", e)
 
 
+def _outlook_is_mac() -> bool:
+    return sys.platform == "darwin"
+
+
 def _outlook_process_running() -> bool:
+    if _outlook_is_mac():
+        import outlook_mac
+
+        return outlook_mac.process_running()
     try:
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         out = subprocess.check_output(
@@ -44,7 +53,13 @@ def _outlook_process_running() -> bool:
         return False
 
 
+def _outlook_present(path: str) -> bool:
+    return os.path.isfile(path) or os.path.isdir(path)
+
+
 def _outlook_exe_candidates() -> list[str]:
+    if _outlook_is_mac():
+        return ["/Applications/Microsoft Outlook.app"]
     roots = [
         os.environ.get("ProgramFiles", r"C:\Program Files"),
         os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
@@ -70,6 +85,22 @@ def asegurar_outlook_abierto(*, log: Callable[[str], None] | None = None) -> Non
     """Si Outlook no está en ejecución, lo inicia."""
     _log = log or (lambda m: logging.info(m))
     if _outlook_process_running():
+        return
+
+    if _outlook_is_mac():
+        import outlook_mac
+
+        if not outlook_mac.app_installed():
+            raise RuntimeError(
+                "No se encontró Microsoft Outlook. Instálalo y vuelve a intentar."
+            )
+        _log("Outlook estaba cerrado; abriéndolo…")
+        try:
+            outlook_mac.launch()
+        except OSError as exc:
+            raise RuntimeError(
+                "No se pudo abrir Outlook automáticamente. Ábrelo manualmente e inténtalo de nuevo."
+            ) from exc
         return
 
     _log("Outlook estaba cerrado; abriéndolo…")
@@ -115,31 +146,60 @@ def check_outlook_health(*, probe_com: bool = True) -> dict:
     (y, si probe_com, si COM responde).
     """
     process_running = _outlook_process_running()
-    exe_found = any(os.path.isfile(p) for p in _outlook_exe_candidates())
+    exe_found = any(_outlook_present(p) for p in _outlook_exe_candidates())
     com_ok: bool | None = None
     com_error: str | None = None
+    accounts: int | None = None
+    inbox_count: int | None = None
 
     if probe_com and process_running:
-        try:
-            import win32com.client
+        if _outlook_is_mac():
+            import outlook_mac
 
-            _ensure_com_initialized()
-            app = win32com.client.Dispatch("Outlook.Application")
-            _ = app.GetNamespace("MAPI")
-            com_ok = True
-        except Exception as e:
-            com_ok = False
-            com_error = str(e)
+            info = outlook_mac.probe()
+            com_ok = bool(info.get("ok"))
+            com_error = None if com_ok else str(info.get("error") or "")
+            accounts = int(info.get("accounts") or 0)
+            inbox_count = int(info.get("inbox") or 0)
+        else:
+            try:
+                import win32com.client
+
+                _ensure_com_initialized()
+                app = win32com.client.Dispatch("Outlook.Application")
+                _ = app.GetNamespace("MAPI")
+                com_ok = True
+            except Exception as e:
+                com_ok = False
+                com_error = str(e)
 
     if process_running and com_ok is not False:
-        ready = True
-        message = "Outlook está listo."
+        if (
+            _outlook_is_mac()
+            and probe_com
+            and com_ok
+            and (accounts or 0) == 0
+            and (inbox_count or 0) == 0
+        ):
+            import outlook_mac
+
+            ready = False
+            message = outlook_mac.account_required_message()
+        else:
+            ready = True
+            message = "Outlook está listo."
     elif process_running and com_ok is False:
         ready = False
-        message = (
-            "Outlook está abierto pero no responde (COM). "
-            "Ciérralo y vuelve a abrirlo, o reinicia Outlook."
-        )
+        if _outlook_is_mac():
+            message = (
+                "Outlook está abierto pero no responde. "
+                "Ciérralo y vuelve a abrirlo, o reinicia Outlook."
+            )
+        else:
+            message = (
+                "Outlook está abierto pero no responde (COM). "
+                "Ciérralo y vuelve a abrirlo, o reinicia Outlook."
+            )
     elif exe_found:
         ready = False
         message = (
@@ -159,6 +219,7 @@ def check_outlook_health(*, probe_com: bool = True) -> dict:
         "com_ok": com_ok,
         "com_error": com_error,
         "can_auto_launch": exe_found and not process_running,
+        "ok": ready,
         "message": message,
         "required_for_stages": [1, 2, 5, 7],
     }
@@ -175,11 +236,8 @@ def conectar_outlook_app(
     Conecta a Outlook y devuelve la aplicación.
     Si ensure_running=True y Outlook está cerrado, lo abre y reintenta.
     """
-    import win32com.client
-
     _log = progress_log or (lambda m: logging.info(m))
     _log("Conectando a Outlook…")
-    _ensure_com_initialized()
 
     if ensure_running:
         asegurar_outlook_abierto(log=_log)
@@ -195,6 +253,12 @@ def conectar_outlook_app(
             raise SessionCancelled()
         attempt += 1
         try:
+            if _outlook_is_mac():
+                import outlook_mac
+
+                return outlook_mac.connect(progress_log=_log)
+            import win32com.client
+
             _ensure_com_initialized()
             outlook_app = win32com.client.Dispatch("Outlook.Application")
             # Fuerza carga de perfil MAPI
@@ -353,7 +417,15 @@ def filtrar_correos_por_fecha(folder, fecha_inicio: datetime, fecha_fin: datetim
     except Exception as e:
         logging.error("Error en barrido por fecha: %s", e)
         utils.print_error(f"Error al filtrar correos (barrido): {e}")
-        por_barrido = []
+        # Un fallo de lectura no es una bandeja vacía: si se traga, el paso 2
+        # termina OK con 0 correos y no baja ninguna boleta.
+        raise
+
+    # En macOS Restrict no filtra: vuelve a leer la misma bandeja. Si el
+    # barrido ya funcionó, esa segunda lectura solo duplica el trabajo.
+    if folder.__class__.__name__ == "MacInbox":
+        logging.info("Correos encontrados en rango: %s", len(por_barrido))
+        return por_barrido
 
     por_restrict: list = []
     try:

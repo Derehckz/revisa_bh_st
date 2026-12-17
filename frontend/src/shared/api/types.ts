@@ -388,6 +388,8 @@ export type InteractiveChoices = {
   bd_candidates?: string[];
   institucion_options?: SelectOption[];
   recepcion_preview?: RecepcionPreview;
+  solicitud_con_envios?: boolean;
+  recordatorio_disponible?: boolean;
 };
 
 export type StageParamField = {
@@ -405,7 +407,7 @@ export type StagesListResponse = {
   stages: PipelineStageMeta[];
 };
 
-export type StageUiStatus = "READY" | "BLOCKED" | "RUNNING" | "OK" | "ERROR";
+export type StageUiStatus = "READY" | "BLOCKED" | "RUNNING" | "OK" | "ERROR" | "PENDING";
 
 export type PrerequisiteItem = {
   id: string;
@@ -435,6 +437,10 @@ export type PeriodKpis = {
   no_recibidos: number;
   xml_files_in_month: number;
   pdf_files_in_month: number;
+  faltan_boletas?: number;
+  plazo_recepcion_abierto?: boolean;
+  plazo_recordatorio_cumplido?: boolean;
+  recordatorios_pendientes?: number;
   read_error?: string;
 };
 
@@ -506,6 +512,12 @@ export type ExcelAvanceResponse = {
     otro: number;
   };
   correo_solicitud: ExcelAvanceMailCounts;
+  correo_recepcion?: {
+    confirmacion: number;
+    observacion: number;
+    recordatorio: number;
+    pendiente: number;
+  };
   recordatorios: { con_recordatorio: number; total_envios: number };
   xml_extract: { ok: number; observacion: number; pendiente: number; con_archivo: number };
   archivos_mes: { xml: number; pdf: number };
@@ -579,6 +591,7 @@ export type OutlookHealth = {
 
 export type PeriodOverviewStage = PipelineStageMeta & {
   ui_status: StageUiStatus;
+  status_detail?: string;
   prerequisites: { ok: boolean; message: string; failed_ids?: string[] };
   checklist: PrerequisiteItem[];
   warnings: StageWarning[];

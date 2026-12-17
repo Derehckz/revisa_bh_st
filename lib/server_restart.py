@@ -1,4 +1,4 @@
-"""Reinicio del servidor BH desde la API (misma máquina Windows)."""
+"""Reinicio del servidor BH desde la API (Windows o macOS)."""
 from __future__ import annotations
 
 import os
@@ -8,10 +8,28 @@ import sys
 _REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 
 
+def _restart_macos(*, port: int) -> dict[str, str]:
+    script = os.path.join(_REPO_ROOT, "scripts", "start-bh.sh")
+    if not os.path.isfile(script):
+        raise FileNotFoundError(f"No se encontró scripts/start-bh.sh en {_REPO_ROOT}")
+    subprocess.Popen(
+        ["bash", script, "--restart", "--no-browser", "--port", str(port)],
+        cwd=_REPO_ROOT,
+        start_new_session=True,
+        close_fds=True,
+    )
+    return {
+        "ok": True,
+        "message": "Reiniciando servidor. La página se reconectará en unos segundos.",
+    }
+
+
 def restart_server(*, port: int = 8000) -> dict[str, str]:
-    """Lanza start-bh.ps1 -Restart en proceso separado."""
+    """Lanza el arranque del sistema en un proceso separado."""
+    if sys.platform == "darwin":
+        return _restart_macos(port=port)
     if os.name != "nt":
-        raise RuntimeError("El reinicio automático solo está disponible en Windows.")
+        raise RuntimeError("El reinicio automático está disponible en Windows y macOS.")
 
     script = os.path.join(_REPO_ROOT, "scripts", "start-bh.ps1")
     if not os.path.isfile(script):

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { FolderPlus } from "lucide-react";
 import type { Period, PeriodKpis } from "@/shared/api/types";
 import { useCreatePeriod, useMissingMonths } from "@/shared/api/queries";
@@ -20,6 +20,7 @@ type Props = {
   apiKey: string;
   onExportPeriod?: () => void;
   exportPending?: boolean;
+  openCreateToken?: number;
 };
 
 export function PeriodToolbar({
@@ -34,8 +35,10 @@ export function PeriodToolbar({
   apiKey,
   onExportPeriod,
   exportPending,
+  openCreateToken = 0,
 }: Props) {
   const [dialogOpen, setDialogOpen] = useState(false);
+  const seenCreateToken = useRef(openCreateToken);
   const defaultYear = selectedPeriod?.year ?? new Date().getFullYear();
   const [year, setYear] = useState(defaultYear);
   const [monthName, setMonthName] = useState("");
@@ -49,6 +52,12 @@ export function PeriodToolbar({
     setYear(selectedPeriod?.year ?? new Date().getFullYear());
     setError(null);
   }, [dialogOpen, selectedPeriod?.year]);
+
+  useEffect(() => {
+    if (openCreateToken === seenCreateToken.current) return;
+    seenCreateToken.current = openCreateToken;
+    if (openCreateToken > 0) setDialogOpen(true);
+  }, [openCreateToken]);
 
   const missingMonths = missing.data?.missing ?? [];
   useEffect(() => {

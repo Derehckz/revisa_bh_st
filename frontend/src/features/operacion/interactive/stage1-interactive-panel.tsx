@@ -5,7 +5,7 @@ import { Button } from "@/shared/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/shared/ui/card";
 import { Input } from "@/shared/ui/input";
 import type { UseQueryResult } from "@tanstack/react-query";
-import { isSessionRunning, useInteractiveSession } from "./use-interactive-session";
+import { isSessionRunning, useInteractiveSession, useRestoreLastSession } from "./use-interactive-session";
 import { usePeriodOperationGuard } from "../period-operation-context";
 import { MailReviewPrompt } from "./mail-review-prompt";
 import { ActiveSessionCard, SessionDoneCard } from "./session-recovery-cards";
@@ -16,6 +16,57 @@ import {
   type PeriodExcelFieldValues,
 } from "./interactive-period-excel-fields";
 import { OutlookHealthBanner, outlookBlocksStart } from "./outlook-health-banner";
+
+const MESES = [
+  "Enero",
+  "Febrero",
+  "Marzo",
+  "Abril",
+  "Mayo",
+  "Junio",
+  "Julio",
+  "Agosto",
+  "Septiembre",
+  "Octubre",
+  "Noviembre",
+  "Diciembre",
+];
+
+function collapseSpaces(value: string): string {
+  return value.trim().replace(/\s+/g, " ");
+}
+
+function toDateInput(value: string): string {
+  const text = collapseSpaces(value);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return text;
+  const written = text.match(/^(\d{1,2}) ([A-Za-zÁÉÍÓÚáéíóú]+) (\d{4})$/);
+  if (written) {
+    const month = MESES.findIndex((mes) => mes.toLowerCase() === written[2].toLowerCase()) + 1;
+    if (month > 0) {
+      return `${written[3]}-${String(month).padStart(2, "0")}-${written[1].padStart(2, "0")}`;
+    }
+  }
+  const slash = text.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+  if (!slash) return "";
+  return `${slash[3]}-${slash[2].padStart(2, "0")}-${slash[1].padStart(2, "0")}`;
+}
+
+function toTimeInput(value: string): string {
+  const match = collapseSpaces(value).match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
+  if (!match) return "";
+  const hour = Number(match[1]);
+  const minute = Number(match[2]);
+  if (hour > 23 || minute > 59) return "";
+  return `${String(hour).padStart(2, "0")}:${match[2]}`;
+}
+
+function plazoEscrito(fechaIso: string, hora: string): string {
+  const fecha = toDateInput(fechaIso);
+  const horario = toTimeInput(hora);
+  if (!fecha || !horario) return "";
+  const [year, month, day] = fecha.split("-").map(Number);
+  return `${day} ${MESES[month - 1]} ${year} a las ${horario}`;
+}
 
 type Props = {
   selectedPeriod: Period;
@@ -47,15 +98,23 @@ export function Stage1InteractivePanel({
     error,
     activeSessionId,
     startSession,
+    restoreLastSession,
     attachToSession,
     cancelSessionById,
     respond,
     cancelSession,
   } = useInteractiveSession(baseUrl, apiKey);
+  useRestoreLastSession(
+    restoreLastSession,
+    1,
+    selectedPeriod.year,
+    selectedPeriod.month_name,
+    session
+  );
   const [periodExcel, setPeriodExcel] = useState<PeriodExcelFieldValues>(excelDefaults);
   useSyncPeriodExcelDefaults(excelDefaults, setPeriodExcel);
 
-  const [sendReal, setSendReal] = useState(true);
+  const [sendReal, setSendReal] = useState(false);
   const [sendConfirm, setSendConfirm] = useState(false);
   const [forceResend, setForceResend] = useState(false);
   const [onlyEmplids, setOnlyEmplids] = useState("");
@@ -89,10 +148,10 @@ export function Stage1InteractivePanel({
     const hr = pick("horario_recepcion");
     const frec = pick("fecha_limite_recordatorio");
     const hrec = pick("horario_recordatorio");
-    if (fr != null && String(fr).trim()) setFechaLimiteRecepcion(String(fr));
-    if (hr != null && String(hr).trim()) setHorarioRecepcion(String(hr));
-    if (frec != null && String(frec).trim()) setFechaLimiteRecordatorio(String(frec));
-    if (hrec != null && String(hrec).trim()) setHorarioRecordatorio(String(hrec));
+    if (fr != null && String(fr).trim()) setFechaLimiteRecepcion(toDateInput(String(fr)));
+    if (hr != null && String(hr).trim()) setHorarioRecepcion(toTimeInput(String(hr)) || "19:00");
+    if (frec != null && String(frec).trim()) setFechaLimiteRecordatorio(toDateInput(String(frec)));
+    if (hrec != null && String(hrec).trim()) setHorarioRecordatorio(toTimeInput(String(hrec)) || "09:00");
     deadlinesHydratedFor.current = periodKey;
   }, [selectedPeriod.year, selectedPeriod.month_name, options.data?.params_schema]);
 
@@ -116,8 +175,12 @@ export function Stage1InteractivePanel({
       setLocalError("Indica la hoja del Excel.");
       return;
     }
-    if (!fechaLimiteRecepcion.trim() || !fechaLimiteRecordatorio.trim()) {
-      setLocalError("Completa las fechas límite de recepción y recordatorio antes de enviar.");
+    if (!toDateInput(fechaLimiteRecepcion) || !toTimeInput(horarioRecepcion)) {
+      setLocalError("Completa la fecha y la hora límite de recepción antes de enviar.");
+      return;
+    }
+    if (!toDateInput(fechaLimiteRecordatorio) || !toTimeInput(horarioRecordatorio)) {
+      setLocalError("Completa la fecha y la hora límite del recordatorio antes de enviar.");
       return;
     }
     if (sendReal && !sendConfirm) {
@@ -139,10 +202,10 @@ export function Stage1InteractivePanel({
         strict: false,
         reminders_only: remindersOnly,
         only_emplids: onlyEmplids.trim() || undefined,
-        fecha_limite_recepcion: fechaLimiteRecepcion.trim(),
-        horario_recepcion: horarioRecepcion.trim() || "9:00",
-        fecha_limite_recordatorio: fechaLimiteRecordatorio.trim(),
-        horario_recordatorio: horarioRecordatorio.trim() || horarioRecepcion.trim() || "9:00",
+        fecha_limite_recepcion: toDateInput(fechaLimiteRecepcion),
+        horario_recepcion: toTimeInput(horarioRecepcion),
+        fecha_limite_recordatorio: toDateInput(fechaLimiteRecordatorio),
+        horario_recordatorio: toTimeInput(horarioRecordatorio),
         supervision_mode: "batch",
         streamlined: true,
       });
@@ -196,7 +259,9 @@ export function Stage1InteractivePanel({
     : recipients.filter((r) => r.valid === false);
   const done = session?.status === "completed" || Boolean(summary);
   const running = isSessionRunning(session?.status);
-  const sessionSend = Boolean(session) ? sessionSendEnabled : sendReal;
+  const sessionSend = running
+    ? sessionSendEnabled
+    : Boolean(session?.params?.send) || sessionSendEnabled || sendReal;
 
   return (
     <div className="space-y-4">
@@ -225,7 +290,7 @@ export function Stage1InteractivePanel({
               className="rounded border-border"
               checked={remindersOnly}
               onChange={(e) => setRemindersOnly(e.target.checked)}
-              disabled={Boolean(session) || disabled}
+              disabled={running || disabled}
             />
             Solo recordatorios (NO RECIBIDO)
           </label>
@@ -238,7 +303,7 @@ export function Stage1InteractivePanel({
                 setSendReal(e.target.checked);
                 if (!e.target.checked) setSendConfirm(false);
               }}
-              disabled={Boolean(session) || disabled}
+              disabled={running || disabled}
             />
             Enviar correos reales (producción / Outlook)
           </label>
@@ -249,7 +314,7 @@ export function Stage1InteractivePanel({
                 className="rounded border-border"
                 checked={sendConfirm}
                 onChange={(e) => setSendConfirm(e.target.checked)}
-                disabled={Boolean(session) || disabled}
+                disabled={running || disabled}
               />
               Confirmo envío real a docentes
             </label>
@@ -268,46 +333,56 @@ export function Stage1InteractivePanel({
                 <label className="grid gap-1 text-[0.8125rem]">
                   <span className="text-muted-foreground">Fecha límite recepción</span>
                   <Input
+                    type="date"
                     value={fechaLimiteRecepcion}
                     onChange={(e) => setFechaLimiteRecepcion(e.target.value)}
-                    placeholder="28 Julio 2026"
-                    disabled={Boolean(session) || disabled}
+                    disabled={running || disabled}
                   />
                 </label>
                 <label className="grid gap-1 text-[0.8125rem]">
                   <span className="text-muted-foreground">Horario</span>
                   <Input
+                    type="time"
                     value={horarioRecepcion}
                     onChange={(e) => setHorarioRecepcion(e.target.value)}
-                    placeholder="9:00"
-                    disabled={Boolean(session) || disabled}
+                    disabled={running || disabled}
                   />
                 </label>
+                {plazoEscrito(fechaLimiteRecepcion, horarioRecepcion) && (
+                  <p className="text-[0.8125rem] text-muted-foreground">
+                    En el correo: {plazoEscrito(fechaLimiteRecepcion, horarioRecepcion)}
+                  </p>
+                )}
               </div>
               <div className="space-y-2">
                 <p className="text-[0.8125rem] font-medium tracking-tight">Recordatorio</p>
                 <label className="grid gap-1 text-[0.8125rem]">
                   <span className="text-muted-foreground">Fecha límite</span>
                   <Input
+                    type="date"
                     value={fechaLimiteRecordatorio}
                     onChange={(e) => setFechaLimiteRecordatorio(e.target.value)}
-                    placeholder="27 Julio 2026"
-                    disabled={Boolean(session) || disabled}
+                    disabled={running || disabled}
                   />
                 </label>
                 <label className="grid gap-1 text-[0.8125rem]">
                   <span className="text-muted-foreground">Horario</span>
                   <Input
+                    type="time"
                     value={horarioRecordatorio}
                     onChange={(e) => setHorarioRecordatorio(e.target.value)}
-                    placeholder="9:00"
-                    disabled={Boolean(session) || disabled}
+                    disabled={running || disabled}
                   />
                 </label>
+                {plazoEscrito(fechaLimiteRecordatorio, horarioRecordatorio) && (
+                  <p className="text-[0.8125rem] text-muted-foreground">
+                    En el correo: {plazoEscrito(fechaLimiteRecordatorio, horarioRecordatorio)}
+                  </p>
+                )}
               </div>
             </div>
             <p className="text-2xs text-muted-foreground">
-              Se guardan para {selectedPeriod.month_name} {selectedPeriod.year} al iniciar. Formato: día Mes año.
+              Se guardan para {selectedPeriod.month_name} {selectedPeriod.year} al iniciar. El correo las escribe como 17 Diciembre 2026 a las 19:00.
             </p>
           </div>
 
@@ -321,7 +396,7 @@ export function Stage1InteractivePanel({
                 options={options}
                 values={periodExcel}
                 onChange={setPeriodExcel}
-                disabled={Boolean(session) || disabled}
+                disabled={running || disabled}
               />
               <label className="flex items-center gap-2 text-sm">
                 <input
@@ -329,7 +404,7 @@ export function Stage1InteractivePanel({
                   className="rounded border-border"
                   checked={forceResend}
                   onChange={(e) => setForceResend(e.target.checked)}
-                  disabled={Boolean(session) || disabled}
+                  disabled={running || disabled}
                 />
                 Forzar reenvío a quien ya recibió
               </label>
@@ -339,7 +414,7 @@ export function Stage1InteractivePanel({
                   value={onlyEmplids}
                   onChange={(e) => setOnlyEmplids(e.target.value)}
                   placeholder="18157697-9"
-                  disabled={Boolean(session) || disabled}
+                  disabled={running || disabled}
                 />
               </label>
             </div>
@@ -471,14 +546,14 @@ export function Stage1InteractivePanel({
             <div
               key={e.seq}
               className={
-                (e.payload.level as string) === "error"
+                (e.payload?.level as string) === "error"
                   ? "text-danger"
-                  : (e.payload.level as string) === "success"
+                  : (e.payload?.level as string) === "success"
                     ? "text-green-600"
                     : ""
               }
             >
-              {String(e.payload.message ?? "")}
+              {String(e.payload?.message ?? "")}
             </div>
           ))}
         </div>

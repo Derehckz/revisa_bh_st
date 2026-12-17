@@ -14,7 +14,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/shared/ui/card";
 import { Input } from "@/shared/ui/input";
 import { cn } from "@/shared/lib/utils";
 import type { UseQueryResult } from "@tanstack/react-query";
-import { isSessionRunning, useInteractiveSession } from "./use-interactive-session";
+import { isSessionRunning, useInteractiveSession, useRestoreLastSession } from "./use-interactive-session";
 import { usePeriodOperationGuard } from "../period-operation-context";
 import { ActiveSessionCard, SessionDoneCard } from "./session-recovery-cards";
 import { OutlookHealthBanner, outlookBlocksStart } from "./outlook-health-banner";
@@ -166,17 +166,26 @@ export function Stage7InteractivePanel({
     error,
     activeSessionId,
     startSession,
+    restoreLastSession,
     attachToSession,
     cancelSessionById,
     respond,
     cancelSession,
   } = useInteractiveSession(baseUrl, apiKey);
+  useRestoreLastSession(
+    restoreLastSession,
+    7,
+    selectedPeriod.year,
+    selectedPeriod.month_name,
+    session
+  );
 
   const [paste, setPaste] = useState("");
   const [importResult, setImportResult] = useState<PagosImportResult | null>(null);
   const [fechaPago, setFechaPago] = useState("");
   const [forceResend, setForceResend] = useState(false);
   const [preview, setPreview] = useState<PagosPreviewResponse | null>(null);
+  const [sendReal, setSendReal] = useState(false);
   const [sendConfirm, setSendConfirm] = useState(false);
   const [cruzadoOverride, setCruzadoOverride] = useState(false);
   const [outlookOverride, setOutlookOverride] = useState(false);
@@ -257,6 +266,10 @@ export function Stage7InteractivePanel({
       setLocalError("Primero genera la previsualización con al menos un correo listo.");
       return;
     }
+    if (!sendReal) {
+      setLocalError("Marca «Enviar correos reales» solo cuando quieras despachar.");
+      return;
+    }
     if (!sendConfirm) {
       setLocalError("Confirma el envío real antes de despachar.");
       return;
@@ -267,7 +280,7 @@ export function Stage7InteractivePanel({
       await startSession(7, {
         year: selectedPeriod.year,
         month: selectedPeriod.month_name,
-        send: true,
+        send: sendReal,
         fecha_pago: fechaPago.trim(),
         force_resend: forceResend,
         supervision_mode: "batch",
@@ -532,12 +545,31 @@ export function Stage7InteractivePanel({
               <input
                 type="checkbox"
                 className="rounded border-border"
+                checked={sendReal}
+                disabled={busy}
+                onChange={(e) => {
+                  setSendReal(e.target.checked);
+                  if (!e.target.checked) setSendConfirm(false);
+                }}
+              />
+              Enviar correos reales
+            </label>
+            {sendReal ? (
+            <label className="flex items-center gap-2 text-[0.8125rem]">
+              <input
+                type="checkbox"
+                className="rounded border-border"
                 checked={sendConfirm}
                 disabled={busy || !preview || preview.ready < 1 || cruzadoBlocks}
                 onChange={(e) => setSendConfirm(e.target.checked)}
               />
               Confirmo envío real a los docentes listados
             </label>
+            ) : (
+              <p className="text-[0.8125rem] text-muted-foreground">
+                Sin envío real el paso 7 solo muestra la previsualización.
+              </p>
+            )}
             <div className="flex flex-wrap gap-2">
               <Button
                 type="button"
@@ -609,7 +641,7 @@ export function Stage7InteractivePanel({
           <CardContent>
             <ul className="max-h-40 space-y-1 overflow-auto text-[0.8125rem] text-muted-foreground">
               {logs.slice(-40).map((e) => (
-                <li key={e.seq}>{String((e.payload as { message?: string }).message ?? e.type)}</li>
+                <li key={e.seq}>{String((e.payload as { message?: string } | undefined)?.message ?? e.type)}</li>
               ))}
             </ul>
           </CardContent>

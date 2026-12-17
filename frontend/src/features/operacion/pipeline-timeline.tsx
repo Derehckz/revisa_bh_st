@@ -14,6 +14,7 @@ const STATUS_LABEL: Record<StageUiStatus, string> = {
   RUNNING: "Ejecutando",
   OK: "OK",
   ERROR: "Error",
+  PENDING: "Pendiente",
 };
 
 const STATUS_TONE: Record<StageUiStatus, "default" | "success" | "danger" | "warning"> = {
@@ -22,6 +23,7 @@ const STATUS_TONE: Record<StageUiStatus, "default" | "success" | "danger" | "war
   RUNNING: "warning",
   OK: "success",
   ERROR: "danger",
+  PENDING: "warning",
 };
 
 export function PipelineTimeline({ stages, overviewStages, activeStage, onSelect }: Props) {

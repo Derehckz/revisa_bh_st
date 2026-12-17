@@ -84,6 +84,39 @@ def test_restrict_descarta_fuera_de_rango_por_receivedtime():
     assert ids == ["julio"]
 
 
+def test_barrido_fallido_no_se_toma_como_bandeja_vacia():
+    class _BoomItems(list):
+        def Sort(self, *_a, **_k):
+            raise RuntimeError("Outlook no leyó la bandeja")
+
+    folder = SimpleNamespace(Items=_BoomItems())
+    inicio = datetime(2026, 12, 1, 0, 0, 0)
+    fin = datetime(2026, 12, 31, 23, 59, 59)
+    try:
+        ou.filtrar_correos_por_fecha(folder, inicio, fin)
+    except RuntimeError as exc:
+        assert "bandeja" in str(exc)
+    else:
+        raise AssertionError("el fallo de lectura no puede devolver cero correos")
+
+
+def test_mac_inbox_no_repite_la_lectura_con_restrict():
+    class MacInbox:
+        def __init__(self, items):
+            self.Items = items
+
+    class _Items(_FakeItems):
+        def Restrict(self, _filtro):
+            raise AssertionError("Mac no debe releer la bandeja con Restrict")
+
+    msgs = [_mail("dic", datetime(2026, 12, 16, 10, 0))]
+    folder = MacInbox(_Items(msgs))
+    got = ou.filtrar_correos_por_fecha(
+        folder, datetime(2026, 12, 1), datetime(2026, 12, 31, 23, 59, 59)
+    )
+    assert [m.EntryID for m in got] == ["dic"]
+
+
 def test_as_naive_local_strip_tz():
     from zoneinfo import ZoneInfo
 

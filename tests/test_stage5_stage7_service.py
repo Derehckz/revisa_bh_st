@@ -139,6 +139,51 @@ class TestStage5Mail(unittest.TestCase):
         )
         self.assertGreaterEqual(stats["previewed"], 1)
 
+    def test_columna_vacia_float_acepta_marca_de_envio(self):
+        df = pd.DataFrame(
+            [
+                {
+                    "Estado_Recepcion": "RECIBIDO",
+                    "Email_Docente": "docente@ejemplo.cl",
+                    "NAME": "Ana",
+                    "EMPLID": "1-9",
+                    "RUT RAZON": "65175242-6",
+                    "numeroBoleta_XML": 99,
+                    "rutReceptorCompleto_XML": 65175242,
+                    "rutEmisorCompleto_XML": 11111111,
+                    "totalHonorarios_XML": 1000,
+                    "CUS_TOT_HON": 1000,
+                    "GLOSA": "Honorarios",
+                    "Correo_Recepcion_Enviado": float("nan"),
+                }
+            ]
+        )
+        self.assertEqual(str(df["Correo_Recepcion_Enviado"].dtype), "float64")
+        ui = AutoAdapter(allow_send=True, auto_accept_confirm=True, auto_accept_mail=True)
+        with (
+            patch("stages.stage5.mail.bh_outlook_mail.send_html_mail_with_backoff", return_value=True),
+            patch("stages.stage5.mail.mail_ledger.was_sent", return_value=False),
+            patch("stages.stage5.mail.mail_ledger.record_pending", return_value=1),
+            patch("stages.stage5.mail.mail_ledger.mark_outbox_sent"),
+            patch("stages.stage5.mail.mail_ledger.mark_sent"),
+            patch("stages.stage5.mail.email_repository.save_email_event"),
+            patch("stages.stage5.mail.time.sleep"),
+        ):
+            stats = mail5.procesar_correos(
+                ui,
+                df,
+                df,
+                año="2026",
+                mes="Diciembre",
+                modo_prueba=False,
+                allow_send=True,
+                force_resend=False,
+                supervision_mode=SupervisionMode.BATCH,
+                outlook=object(),
+            )
+        self.assertEqual(stats["sent"], 1)
+        self.assertEqual(df.at[0, "Correo_Recepcion_Enviado"], "✅ Enviado (confirmación)")
+
     def test_sent_marker_is_not_resent(self):
         df = pd.DataFrame(
             [

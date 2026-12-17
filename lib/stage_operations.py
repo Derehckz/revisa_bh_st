@@ -13,6 +13,8 @@ import stage_commands
 import inbox_gaps
 from settings import get_bool_setting
 
+_RECEPCION_VIVA_CACHE: dict[tuple, Any] = {}
+
 def _month_dir(year: int | str, month: str) -> str:
     return os.path.join(config.RAIZ, str(year), month)
 
@@ -63,6 +65,207 @@ def _recepcion_efectivo_fila(
     return estado_rx, estado_efectivo, glosa_xml_coincide, glosa_xml, glosa_match_mode
 
 
+class _AvancePreviewUI:
+    def log(self, *_args, **_kwargs) -> None:
+        return None
+
+    def progress(self, *_args, **_kwargs) -> None:
+        return None
+
+    def table(self, *_args, **_kwargs) -> None:
+        return None
+
+    def emit(self, *_args, **_kwargs) -> None:
+        return None
+
+    def header(self, *_args, **_kwargs) -> None:
+        return None
+
+
+def _folio_desde_archivo(nombre: str) -> str:
+    base = os.path.splitext(os.path.basename(str(nombre or "")))[0]
+    if "-" in base:
+        return base.rsplit("-", 1)[-1]
+    if "_" in base:
+        return base.rsplit("_", 1)[-1]
+    return ""
+
+
+def _boleta_llego_sin_calce(observacion: str, descartes: str) -> bool:
+    texto = str(observacion or "").strip().lower()
+    if texto.startswith("aún no recibimos") or texto.startswith("aun no recibimos"):
+        return False
+    return texto.startswith("recibimos") or bool(str(descartes or "").strip())
+
+
+def _firma_boletas_mes(month_path: str) -> tuple:
+    if not os.path.isdir(month_path):
+        return ()
+    items = []
+    for nombre in os.listdir(month_path):
+        low = nombre.lower()
+        if not (low.endswith(".xml") or low.endswith(".pdf")):
+            continue
+        ruta = os.path.join(month_path, nombre)
+        try:
+            items.append((nombre, os.path.getmtime(ruta), os.path.getsize(ruta)))
+        except OSError:
+            items.append((nombre, 0, 0))
+    return tuple(sorted(items))
+
+
+def _ligar_boleta_sin_calce(df, month_path: str):
+    """Si la boleta llegó pero no calzó, deja el archivo visible en esa fila."""
+    from stages.stage3.revision_core import extraer_datos_xml, normalizar_rut_con_dv
+
+    if "archivo_xml" not in df.columns:
+        df["archivo_xml"] = ""
+    usados = {_cell_str(valor) for valor in df["archivo_xml"] if _cell_str(valor)}
+    libres = [
+        nombre
+        for nombre in os.listdir(month_path)
+        if nombre.lower().endswith(".xml")
+        and nombre.lower().startswith("bhe_")
+        and nombre not in usados
+    ]
+    for idx, fila in df.iterrows():
+        if _cell_str(fila.get("Estado_Recepcion")).upper() != "RECIBIDO CON ERROR":
+            continue
+        if _cell_str(fila.get("archivo_xml")):
+            continue
+        rut = normalizar_rut_con_dv(fila.get("RUT_SIN_DV") or fila.get("EMPLID"))
+        elegido = ""
+        for nombre in libres:
+            datos = extraer_datos_xml(os.path.join(month_path, nombre))
+            if "error" in datos:
+                continue
+            if normalizar_rut_con_dv(datos.get("rutEmisor")) == rut:
+                elegido = nombre
+                break
+        if elegido:
+            df.at[idx, "archivo_xml"] = elegido
+            libres.remove(elegido)
+    return df
+
+
+def _completar_xml_desde_archivo(df, month_path: str):
+    from stages.stage3.revision_core import extraer_datos_xml
+
+    if "archivo_xml" not in df.columns:
+        return df
+    for col in (
+        "numeroBoleta_XML",
+        "descripcionLinea_XML",
+        "totalHonorarios_XML",
+        "rutEmisorCompleto_XML",
+        "rutReceptorCompleto_XML",
+    ):
+        if col not in df.columns:
+            df[col] = ""
+        df[col] = df[col].astype(object)
+    for idx, fila in df.iterrows():
+        archivo = _cell_str(fila.get("archivo_xml"))
+        if not archivo:
+            continue
+        ruta = os.path.join(month_path, archivo)
+        if not os.path.isfile(ruta):
+            continue
+        if not _cell_str(fila.get("numeroBoleta_XML")):
+            df.at[idx, "numeroBoleta_XML"] = _folio_desde_archivo(archivo)
+        datos = extraer_datos_xml(ruta)
+        if "error" in datos:
+            continue
+        if not _cell_str(fila.get("descripcionLinea_XML")):
+            df.at[idx, "descripcionLinea_XML"] = str(datos.get("descripcionLinea") or "")
+        if not _cell_str(fila.get("totalHonorarios_XML")) and datos.get("totalHonorarios") is not None:
+            df.at[idx, "totalHonorarios_XML"] = datos.get("totalHonorarios")
+        if not _cell_str(fila.get("rutEmisorCompleto_XML")):
+            df.at[idx, "rutEmisorCompleto_XML"] = str(datos.get("rutEmisor") or "")
+        if not _cell_str(fila.get("rutReceptorCompleto_XML")):
+            receptor = f"{datos.get('rutReceptor') or ''}-{datos.get('dvReceptor') or ''}".strip("-")
+            df.at[idx, "rutReceptorCompleto_XML"] = receptor
+    return df
+
+
+def _aplicar_recepcion_viva(df, month_path: str):
+    """Mientras el paso 3 no dejó marca, Avance refleja las boletas que ya están en la carpeta."""
+    import logging
+
+    from stages.stage3 import revision_core as core
+
+    if df is None or not os.path.isdir(month_path):
+        return df
+    xmls = [
+        nombre
+        for nombre in os.listdir(month_path)
+        if nombre.lower().endswith(".xml") and nombre.lower().startswith("bhe_")
+    ]
+    if not xmls:
+        return df
+
+    trabajo = df.copy()
+    for col in ("Estado_Recepcion", "Observaciones", "Observacion_Descartes", "archivo_xml"):
+        if col not in trabajo.columns:
+            trabajo[col] = ""
+        trabajo[col] = trabajo[col].map(_cell_str)
+    estados = trabajo["Estado_Recepcion"].map(_cell_str).str.upper()
+    if not bool(((estados == "") | (estados == "NO RECIBIDO")).any()):
+        return _completar_xml_desde_archivo(trabajo, month_path)
+
+    cols_firma = [c for c in ("RUT_SIN_DV", "EMPLID", "RUT RAZON", "CUS_TOT_HON", "GLOSA", "Estado_Recepcion") if c in trabajo.columns]
+    firma_filas = tuple(
+        tuple(_cell_str(valor) for valor in fila)
+        for fila in trabajo[cols_firma].itertuples(index=False, name=None)
+    ) if cols_firma else ()
+    firma = (month_path, _firma_boletas_mes(month_path), firma_filas)
+    cached = _RECEPCION_VIVA_CACHE.get(firma)
+    if cached is not None:
+        return cached.copy()
+
+    previo = logging.root.manager.disable
+    logging.disable(logging.CRITICAL)
+    try:
+        preview, _stats = core.procesar_filas(trabajo, month_path, _AvancePreviewUI())
+    except Exception:
+        logging.disable(previo)
+        return trabajo
+    finally:
+        logging.disable(previo)
+
+    for idx, fila in trabajo.iterrows():
+        estado_excel = _cell_str(fila.get("Estado_Recepcion")).upper()
+        if estado_excel not in {"", "NO RECIBIDO"}:
+            continue
+        if idx not in preview.index:
+            continue
+        vivo = preview.loc[idx]
+        estado_vivo = _cell_str(vivo.get("Estado_Recepcion")).upper()
+        obs = _cell_str(vivo.get("Observaciones"))
+        descartes = _cell_str(vivo.get("Observacion_Descartes"))
+        archivo = _cell_str(vivo.get("archivo_xml"))
+        if estado_vivo in {"RECIBIDO", "RECIBIDO CON ERROR"}:
+            trabajo.at[idx, "Estado_Recepcion"] = estado_vivo
+            trabajo.at[idx, "Observaciones"] = obs
+            trabajo.at[idx, "Observacion_Descartes"] = descartes
+            trabajo.at[idx, "archivo_xml"] = archivo
+        elif estado_excel == "" and _boleta_llego_sin_calce(obs, descartes):
+            trabajo.at[idx, "Estado_Recepcion"] = "RECIBIDO CON ERROR"
+            trabajo.at[idx, "Observaciones"] = obs
+            trabajo.at[idx, "Observacion_Descartes"] = descartes
+            trabajo.at[idx, "archivo_xml"] = archivo
+        elif estado_excel == "":
+            trabajo.at[idx, "Estado_Recepcion"] = ""
+            trabajo.at[idx, "Observaciones"] = ""
+            trabajo.at[idx, "Observacion_Descartes"] = ""
+            trabajo.at[idx, "archivo_xml"] = ""
+
+    trabajo = _ligar_boleta_sin_calce(trabajo, month_path)
+    trabajo = _completar_xml_desde_archivo(trabajo, month_path)
+    _RECEPCION_VIVA_CACHE.clear()
+    _RECEPCION_VIVA_CACHE[firma] = trabajo.copy()
+    return trabajo
+
+
 def _inc_recepcion_kpi(recepcion: dict[str, int], estado_efectivo: str) -> None:
     estado = estado_efectivo.upper()
     if estado == "RECIBIDO":
@@ -97,6 +300,7 @@ def _excel_avance_from_db(year: int | str, month: str, *, row_limit: int = 500) 
         "total_rows": 0,
         "recepcion": {"recibido": 0, "recibido_con_error": 0, "no_recibido": 0, "pendiente": 0, "otro": 0},
         "correo_solicitud": {"enviado": 0, "omitido": 0, "error": 0, "pendiente": 0, "otro": 0},
+        "correo_recepcion": {"confirmacion": 0, "observacion": 0, "recordatorio": 0, "pendiente": 0},
         "recordatorios": {"con_recordatorio": 0, "total_envios": 0},
         "xml_extract": {"ok": 0, "observacion": 0, "pendiente": 0, "con_archivo": 0},
         "archivos_mes": {"xml": 0, "pdf": 0},
@@ -140,8 +344,16 @@ def _excel_avance_from_db(year: int | str, month: str, *, row_limit: int = 500) 
     limit = min(int(row_limit), len(rows)) if row_limit > 0 else len(rows)
     out["rows_truncated"] = len(rows) > limit
     for idx, (bo, xml, docente, institucion) in enumerate(rows[:limit]):
+        estado_excel = str(getattr(bo, "estado_recepcion", "") or "").strip()
+        if estado_excel.lower() in {"nan", "none", "nat"}:
+            estado_excel = ""
         recep = str(getattr(bo, "recepcion_status", "") or "").upper()
-        if recep == "RECIBIDO_OK":
+        # Sin marca en el Excel, la recepción todavía no empezó. Un estado
+        # proyectado como error o no recibido no debe adelantarse al paso 3.
+        if not estado_excel:
+            out["recepcion"]["pendiente"] += 1
+            estado_ef = ""
+        elif recep == "RECIBIDO_OK":
             out["recepcion"]["recibido"] += 1
             estado_ef = "RECIBIDO"
         elif recep == "RECIBIDO_ERROR":
@@ -180,21 +392,20 @@ def _excel_avance_from_db(year: int | str, month: str, *, row_limit: int = 500) 
             )
         )
 
-        mail_rx = str(getattr(bo, "mail_recepcion_status", "") or "").upper()
-        correo_rx = ""
-        correo_clase = "pendiente"
-        if mail_rx == "ENVIADO_OK":
-            correo_rx = "Enviado (confirmación)"
-            correo_clase = "enviado"
-            out["correo_solicitud"]["enviado"] += 1
-        elif mail_rx == "ENVIADO_PROBLEMA":
-            correo_rx = "Enviado (observación/reenvío)"
-            correo_clase = "error"
-            out["correo_solicitud"]["error"] += 1
-        else:
-            out["correo_solicitud"]["pendiente"] += 1
-
         sr = getattr(bo, "solicitud_row", None) if isinstance(getattr(bo, "solicitud_row", None), dict) else {}
+        correo_raw = _solicitud_field(sr, "Correo Enviado")
+        correo_clase = _classify_mail_flag(correo_raw)
+        if correo_clase not in out["correo_solicitud"]:
+            correo_clase = "otro"
+        out["correo_solicitud"][correo_clase] += 1
+        correo_rx = correo_raw
+
+        mail_rx = str(getattr(bo, "mail_recepcion_status", "") or "").upper()
+        correo_recepcion = ""
+        if mail_rx == "ENVIADO_OK":
+            correo_recepcion = "Enviado (confirmación)"
+        elif mail_rx == "ENVIADO_PROBLEMA":
+            correo_recepcion = "Enviado (observación/reenvío)"
         name = _solicitud_field(sr, "NAME") or str(getattr(docente, "nombre_completo", "") or "")
         sede = _solicitud_field(sr, "SEDE") or str(getattr(docente, "sede", "") or "")
         email = _solicitud_field(sr, "Email_Docente", "Correo_Personal") or str(
@@ -231,10 +442,10 @@ def _excel_avance_from_db(year: int | str, month: str, *, row_limit: int = 500) 
             ),
             "correo_enviado": correo_rx,
             "correo_clase": correo_clase,
-            "recordatorios": "0",
+            "recordatorios": _solicitud_field(sr, "Recordatorios Enviados"),
             "observaciones": str(getattr(bo, "observaciones_recepcion", "") or ""),
-            "observacion_descartes": "",
-            "archivo_xml": str(getattr(bo, "descripcion", "") or ""),
+            "observacion_descartes": _solicitud_field(sr, "Observacion_Descartes"),
+            "archivo_xml": _solicitud_field(sr, "archivo_xml") or str(getattr(bo, "descripcion", "") or ""),
             "archivo_xml_usado": str(getattr(bo, "descripcion", "") or ""),
             "observaciones_xml": obs_xml,
             "xml_clase": xml_clase,
@@ -247,9 +458,30 @@ def _excel_avance_from_db(year: int | str, month: str, *, row_limit: int = 500) 
             "liquido_honorarios_xml": fmt.format_monto_cl(getattr(xml, "liquido_honorarios", None)) if xml else "",
             "impuesto_honorarios_xml": fmt.format_monto_cl(getattr(xml, "impuesto_honorarios", None)) if xml else "",
             "descripcion_xml": str(getattr(xml, "descripcion_linea", "") or "") if xml else "",
-            "correo_recepcion_enviado": correo_rx,
+            "correo_recepcion_enviado": correo_recepcion,
             "monto": fmt.format_monto_cl(getattr(bo, "monto_bruto", None)) or "",
         }
+        rec_text = str(row_payload["recordatorios"] or "").strip()
+        rec_n = 0
+        if rec_text:
+            try:
+                rec_n = int(float(rec_text.replace(",", ".")))
+            except ValueError:
+                digits = "".join(ch for ch in rec_text if ch.isdigit())
+                rec_n = int(digits) if digits else 0
+        if rec_n <= 0 and _fila_recordatorio_recepcion(
+            estado_ef,
+            row_payload.get("observacion_descartes"),
+            correo_recepcion,
+        ):
+            rec_n = 1
+            row_payload["recordatorios"] = "1"
+        if rec_n > 0:
+            out["recordatorios"]["con_recordatorio"] += 1
+            out["recordatorios"]["total_envios"] += rec_n
+        elif _classify_mail_flag(correo_raw) == "enviado" and "recordatorio" in correo_raw.lower():
+            out["recordatorios"]["con_recordatorio"] += 1
+
         out["rows"].append(row_payload)
 
     # KPIs de pagos desde snapshot JSONB del período
@@ -440,6 +672,21 @@ def warnings_for_stage(stage_num: int, year: int | str, month: str) -> list[dict
                 "message": "Etapa de correo: sin «Enviar correos reales» solo analiza/previsualiza.",
             }
         )
+    if stage_num == 6:
+        try:
+            info = _avance_pasos_boletas(year, month)
+            if int(info.get("faltan") or 0) > 0 and info.get("plazo_abierto"):
+                warnings.append(
+                    {
+                        "code": "RECEPCION_ABIERTA",
+                        "message": (
+                            f"La recepción sigue abierta y faltan {info['faltan']} boleta(s). "
+                            "El informe puede quedar incompleto."
+                        ),
+                    }
+                )
+        except Exception:
+            pass
     if stage_num == 2:
         warnings.append(
             {
@@ -520,7 +767,7 @@ def period_summary(year: int | str, month: str) -> dict[str, Any]:
             # Conserva métricas de archivos en carpeta para contexto operativo.
             from_db["xml_files_in_month"] = summary["xml_files_in_month"]
             from_db["pdf_files_in_month"] = summary["pdf_files_in_month"]
-            return from_db
+            return _period_summary_con_avance(from_db, year, month)
 
     solicitud = os.path.join(month_path, "Solicitud.xlsx")
     if not os.path.isfile(solicitud):
@@ -538,6 +785,25 @@ def period_summary(year: int | str, month: str) -> dict[str, Any]:
             summary["no_recibidos"] = int((vc == "NO RECIBIDO").sum())
     except Exception as e:
         summary["read_error"] = str(e)
+    return _period_summary_con_avance(summary, year, month)
+
+
+def _period_summary_con_avance(summary: dict[str, Any], year: int | str, month: str) -> dict[str, Any]:
+    """Alinea Recibidos del período con lo que Avance ya ve en la carpeta."""
+    solicitud = os.path.join(_month_dir(year, month), "Solicitud.xlsx")
+    if not os.path.isfile(solicitud):
+        return summary
+    try:
+        avance = excel_avance(year, month, row_limit=0)
+    except Exception:
+        return summary
+    if avance.get("read_error"):
+        return summary
+    recepcion = avance.get("recepcion") or {}
+    summary["total_rows"] = int(avance.get("total_rows") or summary.get("total_rows") or 0)
+    summary["recibidos"] = int(recepcion.get("recibido") or 0) + int(recepcion.get("recibido_con_error") or 0)
+    summary["no_recibidos"] = int(recepcion.get("no_recibido") or 0)
+    summary["solicitud_exists"] = True
     return summary
 
 
@@ -607,6 +873,43 @@ def _period_summary_from_db(year: int | str, month: str) -> dict[str, Any] | Non
         return base
 
 
+def _fila_recordatorio_recepcion(estado: object, descartes: object, correo_recepcion: object) -> bool:
+    """Un NO RECIBIDO sin descarte y con aviso del paso 5 ya recibió recordatorio."""
+    estado_txt = _cell_str(estado).upper()
+    if estado_txt != "NO RECIBIDO":
+        return False
+    if _cell_str(descartes):
+        return False
+    marca = _cell_str(correo_recepcion).lower()
+    return "enviado" in marca
+
+
+def _contar_correo_recepcion(df) -> dict[str, int]:
+    counts = {"confirmacion": 0, "observacion": 0, "recordatorio": 0, "pendiente": 0}
+    if df is None or "Estado_Recepcion" not in df.columns:
+        return counts
+    for _, row in df.iterrows():
+        estado = _cell_str(row.get("Estado_Recepcion")).upper()
+        marca = _cell_str(row.get("Correo_Recepcion_Enviado")).lower()
+        enviado = "enviado" in marca
+        if estado == "RECIBIDO":
+            if enviado and "confirm" in marca:
+                counts["confirmacion"] += 1
+            elif not enviado:
+                counts["pendiente"] += 1
+        elif estado == "RECIBIDO CON ERROR":
+            if enviado:
+                counts["observacion"] += 1
+            else:
+                counts["pendiente"] += 1
+        elif estado == "NO RECIBIDO" and enviado:
+            if _cell_str(row.get("Observacion_Descartes")):
+                counts["observacion"] += 1
+            else:
+                counts["recordatorio"] += 1
+    return counts
+
+
 def _cell_str(value: Any) -> str:
     if value is None:
         return ""
@@ -643,6 +946,8 @@ def _classify_mail_flag(value: Any) -> str:
         return "error"
     if "omitido" in low:
         return "omitido"
+    if "pendiente de confirmar" in low or "rebote" in low:
+        return "error" if "rebote" in low else "pendiente"
     if "✅" in text or "enviado" in low:
         return "enviado"
     return "otro"
@@ -697,8 +1002,14 @@ def _read_solicitud_workbook(path: str):
 
 
 def excel_avance(year: int | str, month: str, *, row_limit: int = 500) -> dict[str, Any]:
-    """Avance vivo leído de Solicitud.xlsx (sin abrir el archivo en Excel)."""
-    if get_bool_setting("BH_READ_FROM_DB", True):
+    """Avance vivo leído de Solicitud.xlsx (sin abrir el archivo en Excel).
+
+    Si el Excel del mes está en disco, esa es la fuente: los pasos 1, 3 y 4
+    escriben ahí. La base solo entra cuando no hay archivo local.
+    """
+    month_path = _month_dir(year, month)
+    solicitud_local = os.path.join(month_path, "Solicitud.xlsx")
+    if get_bool_setting("BH_READ_FROM_DB", True) and not os.path.isfile(solicitud_local):
         from_db = _excel_avance_from_db(year, month, row_limit=row_limit)
         if from_db is not None:
             return from_db
@@ -721,6 +1032,7 @@ def excel_avance(year: int | str, month: str, *, row_limit: int = 500) -> dict[s
                 "otro": 0,
             },
             "correo_solicitud": {"enviado": 0, "omitido": 0, "error": 0, "pendiente": 0, "otro": 0},
+            "correo_recepcion": {"confirmacion": 0, "observacion": 0, "recordatorio": 0, "pendiente": 0},
             "recordatorios": {"con_recordatorio": 0, "total_envios": 0},
             "xml_extract": {"ok": 0, "observacion": 0, "pendiente": 0, "con_archivo": 0},
             "archivos_mes": {"xml": 0, "pdf": 0},
@@ -756,6 +1068,7 @@ def excel_avance(year: int | str, month: str, *, row_limit: int = 500) -> dict[s
             "otro": 0,
         },
         "correo_solicitud": {"enviado": 0, "omitido": 0, "error": 0, "pendiente": 0, "otro": 0},
+        "correo_recepcion": {"confirmacion": 0, "observacion": 0, "recordatorio": 0, "pendiente": 0},
         "recordatorios": {"con_recordatorio": 0, "total_envios": 0},
         "xml_extract": {"ok": 0, "observacion": 0, "pendiente": 0, "con_archivo": 0},
         "archivos_mes": {"xml": 0, "pdf": 0},
@@ -796,6 +1109,7 @@ def excel_avance(year: int | str, month: str, *, row_limit: int = 500) -> dict[s
 
     try:
         df, sheet_names, sheet, pagos_sheet, df_pagos = _read_solicitud_workbook(solicitud)
+        df = _aplicar_recepcion_viva(df, month_path)
         out["sheets"] = sheet_names
         out["solicitud_sheet"] = sheet
         out["total_rows"] = int(len(df))
@@ -811,19 +1125,25 @@ def excel_avance(year: int | str, month: str, *, row_limit: int = 500) -> dict[s
             for raw in df["Correo Enviado"]:
                 out["correo_solicitud"][_classify_mail_flag(raw)] += 1
 
-        if "Recordatorios Enviados" in df.columns:
-            for raw in df["Recordatorios Enviados"]:
-                text = _cell_str(raw)
-                if not text:
-                    continue
+        out["correo_recepcion"] = _contar_correo_recepcion(df)
+        for _, row in df.iterrows():
+            text = _cell_str(row.get("Recordatorios Enviados")) if "Recordatorios Enviados" in df.columns else ""
+            n = 0
+            if text:
                 try:
                     n = int(float(text.replace(",", ".")))
                 except ValueError:
                     digits = "".join(ch for ch in text if ch.isdigit())
                     n = int(digits) if digits else 0
-                if n > 0:
-                    out["recordatorios"]["con_recordatorio"] += 1
-                    out["recordatorios"]["total_envios"] += n
+            if n <= 0 and _fila_recordatorio_recepcion(
+                row.get("Estado_Recepcion"),
+                row.get("Observacion_Descartes"),
+                row.get("Correo_Recepcion_Enviado"),
+            ):
+                n = 1
+            if n > 0:
+                out["recordatorios"]["con_recordatorio"] += 1
+                out["recordatorios"]["total_envios"] += n
 
         if "Observaciones_XML" in df.columns:
             for raw in df["Observaciones_XML"]:
@@ -881,7 +1201,20 @@ def excel_avance(year: int | str, month: str, *, row_limit: int = 500) -> dict[s
                         "glosa_match_mode": glosa_match_mode,
                         "correo_enviado": _excel_row_str(row, df.columns, "Correo Enviado"),
                         "correo_clase": _classify_mail_flag(correo_raw),
-                        "recordatorios": _excel_row_str(row, df.columns, "Recordatorios Enviados"),
+                        "recordatorios": (
+                            _excel_row_str(row, df.columns, "Recordatorios Enviados")
+                            if _excel_row_str(row, df.columns, "Recordatorios Enviados")
+                            not in {"", "0", "0.0"}
+                            else (
+                                "1"
+                                if _fila_recordatorio_recepcion(
+                                    row.get("Estado_Recepcion"),
+                                    row.get("Observacion_Descartes"),
+                                    row.get("Correo_Recepcion_Enviado"),
+                                )
+                                else _excel_row_str(row, df.columns, "Recordatorios Enviados")
+                            )
+                        ),
                         "observaciones": _excel_row_str(row, df.columns, "Observaciones"),
                         "observacion_descartes": _excel_row_str(row, df.columns, "Observacion_Descartes"),
                         "archivo_xml": _excel_row_str(row, df.columns, "archivo_xml"),
@@ -932,6 +1265,26 @@ def _status_from_last_execution(last: dict[str, Any] | None) -> str | None:
     return None
 
 
+def _stage1_envio_completo(year: int | str, month: str) -> bool:
+    """El paso 1 solo está cerrado si cada fila quedó enviada y confirmada."""
+    path = os.path.join(_month_dir(year, month), "Solicitud.xlsx")
+    if not os.path.isfile(path):
+        return False
+    try:
+        import pandas as pd
+
+        df = pd.read_excel(path, sheet_name=0, engine="openpyxl")
+    except Exception:
+        return False
+    if "Correo Enviado" not in df.columns or df.empty:
+        return False
+    for raw in df["Correo Enviado"]:
+        clase = _classify_mail_flag(raw)
+        if clase != "enviado":
+            return False
+    return True
+
+
 def _solicitud_has_resumen_boletas(year: int | str, month: str) -> bool:
     """True si Solicitud.xlsx ya tiene la hoja del informe (paso 6)."""
     path = os.path.join(_month_dir(year, month), "Solicitud.xlsx")
@@ -948,6 +1301,173 @@ def _solicitud_has_resumen_boletas(year: int | str, month: str) -> bool:
         return False
 
 
+def _plazo_recepcion_abierto(year: int | str, month: str) -> bool:
+    """True mientras todavía pueden llegar boletas del período."""
+    try:
+        from datetime import datetime
+
+        from period_mail_config import get_deadlines
+        from plazo_correo import parse_fecha
+
+        plazos = get_deadlines(year, month)
+        fecha = parse_fecha(plazos.get("fecha_limite_recepcion"))
+        if fecha is None:
+            return True
+        hora = str(plazos.get("horario_recepcion") or "23:59").strip()
+        partes = hora.split(":")
+        hh = int(partes[0]) if partes and partes[0].isdigit() else 23
+        mm = int(partes[1]) if len(partes) > 1 and partes[1].isdigit() else 59
+        limite = fecha.replace(hour=hh, minute=mm)
+        return datetime.now() <= limite
+    except Exception:
+        return True
+
+
+def _plazo_recordatorio_cumplido(year: int | str, month: str) -> bool:
+    """True cuando ya corresponde enviar recordatorios."""
+    try:
+        from datetime import datetime
+
+        from period_mail_config import get_deadlines
+        from plazo_correo import parse_fecha
+
+        plazos = get_deadlines(year, month)
+        fecha = parse_fecha(plazos.get("fecha_limite_recordatorio"))
+        if fecha is None:
+            return False
+        hora = str(plazos.get("horario_recordatorio") or "09:00").strip()
+        partes = hora.split(":")
+        hh = int(partes[0]) if partes and partes[0].isdigit() else 9
+        mm = int(partes[1]) if len(partes) > 1 and partes[1].isdigit() else 0
+        limite = fecha.replace(hour=hh, minute=mm)
+        return datetime.now() >= limite
+    except Exception:
+        return False
+
+
+def _avance_pasos_boletas(year: int | str, month: str) -> dict[str, Any]:
+    """Cuenta lo que ya quedó hecho en recepción, extracción y correo de recepción."""
+    info = {
+        "total": 0,
+        "recibidos": 0,
+        "faltan": 0,
+        "paso2": False,
+        "paso3": False,
+        "paso4": False,
+        "paso5": False,
+        "extraccion_pendiente": 0,
+        "correo_recepcion_pendiente": 0,
+        "plazo_abierto": _plazo_recepcion_abierto(year, month),
+    }
+    month_path = _month_dir(year, month)
+    if os.path.isdir(month_path):
+        info["paso2"] = any(
+            name.lower().endswith(".xml") and name.lower().startswith("bhe_")
+            for name in os.listdir(month_path)
+        )
+    solicitud = os.path.join(month_path, "Solicitud.xlsx")
+    if not os.path.isfile(solicitud):
+        return info
+    try:
+        import pandas as pd
+
+        df = pd.read_excel(solicitud, sheet_name=0, engine="openpyxl")
+    except Exception:
+        return info
+    info["total"] = int(len(df))
+    if info["total"] == 0:
+        return info
+
+    def _col(name: str):
+        if name not in df.columns:
+            return [""] * len(df)
+        return [_cell_str(v) for v in df[name].tolist()]
+
+    estados = [v.upper() for v in _col("Estado_Recepcion")]
+    obs_xml = [v.lower() for v in _col("Observaciones_XML")]
+    correos = [v.lower() for v in _col("Correo_Recepcion_Enviado")]
+    archivos = _col("archivo_xml")
+    info["paso3"] = any(estados)
+    info["paso4"] = any(obs_xml)
+    info["paso5"] = any("enviado" in c for c in correos)
+    recibidos = 0
+    for i, estado in enumerate(estados):
+        recibido = estado in {"RECIBIDO", "RECIBIDO CON ERROR"}
+        if recibido:
+            recibidos += 1
+            if "datos extraídos ok" not in obs_xml[i] and "datos extraidos ok" not in obs_xml[i]:
+                info["extraccion_pendiente"] += 1
+            if "enviado" not in correos[i]:
+                info["correo_recepcion_pendiente"] += 1
+        elif not estado and archivos[i]:
+            # Antes del paso 3, un XML ligado ya cuenta como boleta llegada.
+            recibidos += 1
+    if not info["paso3"]:
+        # Sin marca oficial, las filas sin archivo siguen faltando.
+        info["faltan"] = max(0, info["total"] - recibidos)
+        info["recibidos"] = recibidos
+    else:
+        info["recibidos"] = recibidos
+        info["faltan"] = max(0, info["total"] - recibidos)
+    return info
+
+
+def _recordatorios_pendientes(year: int | str, month: str) -> int:
+    """NO RECIBIDO que todavía no tienen recordatorio ni aviso del paso 5."""
+    solicitud = os.path.join(_month_dir(year, month), "Solicitud.xlsx")
+    if not os.path.isfile(solicitud):
+        return 0
+    try:
+        import pandas as pd
+        import reminder_policy
+
+        df = pd.read_excel(solicitud, sheet_name=0, engine="openpyxl")
+    except Exception:
+        return 0
+    if "Estado_Recepcion" not in df.columns:
+        return 0
+    if "Recordatorios Enviados" not in df.columns:
+        df["Recordatorios Enviados"] = 0
+    return int(
+        len(
+            reminder_policy.indices_recordatorio(
+                df,
+                "Estado_Recepcion",
+                "Recordatorios Enviados",
+                force_resend=False,
+            )
+        )
+    )
+
+
+def _estado_pendiente_boletas(stage_num: int, year: int | str, month: str, base: str) -> tuple[str, str]:
+    """OK solo si el paso cerró su trabajo; si faltan boletas, queda Pendiente."""
+    if stage_num not in {2, 3, 4, 5} or base == "RUNNING":
+        return base, ""
+    info = _avance_pasos_boletas(year, month)
+    iniciado = {
+        2: info["paso2"] or base == "OK",
+        3: info["paso3"] or base == "OK",
+        4: info["paso4"] or base == "OK",
+        5: info["paso5"] or base == "OK",
+    }[stage_num]
+    if not iniciado:
+        return base, ""
+    if stage_num == 4 and info["paso3"] and info["extraccion_pendiente"] > 0:
+        return "PENDING", f"Faltan {info['extraccion_pendiente']} extracción(es) XML."
+    if stage_num == 5 and info["paso3"] and info["correo_recepcion_pendiente"] > 0:
+        return "PENDING", f"Faltan {info['correo_recepcion_pendiente']} correo(s) de recepción."
+    if info["faltan"] > 0 and info["plazo_abierto"]:
+        if stage_num == 5 and info["correo_recepcion_pendiente"] == 0:
+            return "PENDING", f"Correos al día. Faltan {info['faltan']} boleta(s)."
+        return "PENDING", f"Faltan {info['faltan']} boleta(s). El plazo de recepción sigue abierto."
+    if base == "ERROR" and stage_num == 5 and info["paso5"]:
+        return "PENDING", "El último envío quedó a medias."
+    if base == "ERROR":
+        return "ERROR", ""
+    return "OK", ""
+
+
 def ui_status_for_stage(
     stage_num: int,
     year: int | str,
@@ -957,27 +1477,52 @@ def ui_status_for_stage(
     running_job: dict[str, Any] | None = None,
     last_execution: dict[str, Any] | None = None,
 ) -> str:
+    status, _detail = ui_status_detail_for_stage(
+        stage_num,
+        year,
+        month,
+        jobs=jobs,
+        running_job=running_job,
+        last_execution=last_execution,
+    )
+    return status
+
+
+def ui_status_detail_for_stage(
+    stage_num: int,
+    year: int | str,
+    month: str,
+    *,
+    jobs: list[dict[str, Any]] | None = None,
+    running_job: dict[str, Any] | None = None,
+    last_execution: dict[str, Any] | None = None,
+) -> tuple[str, str]:
     if running_job and running_job.get("stage_num") == stage_num:
-        return "RUNNING"
+        return "RUNNING", ""
     last = last_execution
     if not last:
         job = _last_job_for_stage(jobs or [], stage_num)
         if job:
             last = ops_execution_history._api_job_summary(job)
     from_last = _status_from_last_execution(last)
+    if stage_num == 1 and from_last == "OK" and not _stage1_envio_completo(year, month):
+        return "ERROR", ""
     if from_last:
-        return from_last
+        return _estado_pendiente_boletas(stage_num, year, month, from_last)
     if stage_num == 0:
         solicitud = os.path.join(_month_dir(year, month), "Solicitud.xlsx")
         if os.path.isfile(solicitud):
-            return "OK"
+            return "OK", ""
     # Paso 6 no escribe log histórico por defecto; la hoja Resumen Boletas es la evidencia.
     if stage_num == 6 and _solicitud_has_resumen_boletas(year, month):
-        return "OK"
+        return "OK", ""
+    inferred, detail = _estado_pendiente_boletas(stage_num, year, month, "READY")
+    if inferred in {"OK", "PENDING"}:
+        return inferred, detail
     checklist = prerequisite_checklist(stage_num, year, month)
     if not prerequisites_summary(checklist)["ok"]:
-        return "BLOCKED"
-    return "READY"
+        return "BLOCKED", ""
+    return "READY", ""
 
 
 def inbox_gaps_scan(
@@ -1019,17 +1564,19 @@ def period_overview(
         checklist = prerequisite_checklist(sn, year, month)
         prereq = prerequisites_summary(checklist)
         last = history_by_stage.get(sn)
+        ui_status, status_detail = ui_status_detail_for_stage(
+            sn,
+            year,
+            month,
+            jobs=period_jobs,
+            running_job=running,
+            last_execution=last,
+        )
         stages_out.append(
             {
                 **meta,
-                "ui_status": ui_status_for_stage(
-                    sn,
-                    year,
-                    month,
-                    jobs=period_jobs,
-                    running_job=running,
-                    last_execution=last,
-                ),
+                "ui_status": ui_status,
+                "status_detail": status_detail,
                 "prerequisites": prereq,
                 "checklist": checklist,
                 "warnings": warnings_for_stage(sn, year, month),
@@ -1046,6 +1593,16 @@ def period_overview(
         outbox_stats = {}
 
     kpis = period_summary(year, month)
+    try:
+        avance_pasos = _avance_pasos_boletas(year, month)
+        kpis = dict(kpis)
+        kpis["faltan_boletas"] = int(avance_pasos.get("faltan") or 0)
+        kpis["plazo_recepcion_abierto"] = bool(avance_pasos.get("plazo_abierto"))
+        kpis["correo_recepcion_pendiente"] = int(avance_pasos.get("correo_recepcion_pendiente") or 0)
+        kpis["plazo_recordatorio_cumplido"] = _plazo_recordatorio_cumplido(year, month)
+        kpis["recordatorios_pendientes"] = _recordatorios_pendientes(year, month)
+    except Exception:
+        pass
     period_status = None
     try:
         import period_policy
@@ -1167,7 +1724,7 @@ def recommend_next_action(
         }
 
     def _is_ready_stage(s: dict[str, Any]) -> bool:
-        return s.get("ui_status") == "READY" and s.get("enabled_for_api")
+        return s.get("ui_status") in {"READY", "PENDING"} and s.get("enabled_for_api")
 
     ready = next((s for s in sorted_stages if _is_ready_stage(s)), None)
     if ready and int(ready.get("stage_num", -1)) == 0 and int(kpis.get("total_rows") or 0) > 0:
@@ -1179,6 +1736,24 @@ def recommend_next_action(
     no_recibidos = int(kpis.get("no_recibidos") or 0)
     stage3 = next((s for s in sorted_stages if int(s.get("stage_num", -1)) == 3), None)
     stage3_ok = bool(stage3 and stage3.get("ui_status") == "OK")
+    trabajo_pendiente = next(
+        (
+            s
+            for s in sorted_stages
+            if s.get("ui_status") == "PENDING"
+            and s.get("enabled_for_api")
+            and "Faltan" in str(s.get("status_detail") or "")
+            and "boleta" not in str(s.get("status_detail") or "").lower()
+        ),
+        None,
+    )
+    if trabajo_pendiente:
+        sn = int(trabajo_pendiente["stage_num"])
+        return _recommend_run(
+            trabajo_pendiente,
+            title=f"Pendiente: paso {sn}",
+            message=str(trabajo_pendiente.get("status_detail") or "Este paso todavía tiene trabajo pendiente."),
+        )
 
     def _reminders_recommendation() -> dict[str, Any]:
         return {
@@ -1195,15 +1770,49 @@ def recommend_next_action(
 
     # Tras validar (paso 3 OK), si ya no hay trabajo de recepción 2–5 pendiente
     # y aún faltan boletas → priorizar recordatorios antes de pasos ≥6 o “completo”.
+    faltan_boletas = int(kpis.get("faltan_boletas") or 0)
+    plazo_abierto = bool(kpis.get("plazo_recepcion_abierto"))
+    recordatorios_pendientes = int(kpis.get("recordatorios_pendientes") or 0)
+    if faltan_boletas > 0 and plazo_abierto and int(kpis.get("correo_recepcion_pendiente") or 0) == 0:
+        if bool(kpis.get("plazo_recordatorio_cumplido")) and recordatorios_pendientes > 0:
+            return _reminders_recommendation()
+        return {
+            "kind": "wait",
+            "stage_num": 2,
+            "title": "Esperar boletas",
+            "message": (
+                f"Faltan {faltan_boletas} boleta(s) y el plazo de recepción sigue abierto. "
+                "Cuando llegue correo nuevo, vuelve a bajar boletas. "
+                "El informe espera a que cierre la recepción."
+            ),
+            "action_label": "Ver paso 2",
+        }
+
     if no_recibidos > 0 and stage3_ok:
         inbound_ready = (
             ready is not None and int(ready.get("stage_num", -1)) in (2, 3, 4, 5)
         )
         if not inbound_ready:
-            return _reminders_recommendation()
+            if plazo_abierto and not bool(kpis.get("plazo_recordatorio_cumplido")):
+                pass
+            elif recordatorios_pendientes == 0 and "recordatorios_pendientes" in kpis:
+                pass
+            else:
+                return _reminders_recommendation()
 
     if ready:
         sn = int(ready["stage_num"])
+        if sn >= 6 and faltan_boletas > 0 and plazo_abierto:
+            return {
+                "kind": "wait",
+                "stage_num": 2,
+                "title": "Esperar boletas",
+                "message": (
+                    f"Faltan {faltan_boletas} boleta(s). El informe del paso 6 espera "
+                    "a que cierre el plazo de recepción."
+                ),
+                "action_label": "Ver paso 2",
+            }
         stage1 = next((s for s in sorted_stages if int(s.get("stage_num", -1)) == 1), None)
         stage1_ok = bool(stage1 and stage1.get("ui_status") == "OK")
         xml_count = int(kpis.get("xml_files_in_month") or 0)
@@ -1220,7 +1829,7 @@ def recommend_next_action(
         hint = _stage_run_hint(ready, kpis)
         return _recommend_run(
             ready,
-            title=f"Siguiente: paso {sn}",
+            title=f"Paso {sn}",
             message=hint,
         )
 
@@ -1282,7 +1891,7 @@ def _stage_run_hint(stage: dict[str, Any], kpis: dict[str, Any]) -> str:
     if sn == 3:
         rec = int(kpis.get("recibidos", 0))
         xml = int(kpis.get("xml_files_in_month", 0))
-        return f"Validar recepción ({desc}). Hay {xml} XML y {rec} filas recibidas en Excel."
+        return f"Validar recepción ({desc}). Hay {xml} XML y {rec} fila(s) con boleta ya revisada."
     if sn == 4:
         return f"Volcar datos XML al Excel ({desc})."
     if sn in (5, 7):

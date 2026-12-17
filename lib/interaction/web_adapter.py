@@ -3,9 +3,19 @@ from __future__ import annotations
 
 from typing import Any
 
+import logging
+
 from interaction.exceptions import SessionCancelled
 from interaction.port import InteractionPort, PromptRequest, PromptResponse
 from interaction.session_bus import SessionBus
+
+_LOG_LEVEL = {
+    "debug": logging.DEBUG,
+    "info": logging.INFO,
+    "warning": logging.WARNING,
+    "error": logging.ERROR,
+    "success": logging.INFO,
+}
 
 
 class WebAdapter(InteractionPort):
@@ -14,6 +24,7 @@ class WebAdapter(InteractionPort):
 
     def log(self, message: str, *, level: str = "info") -> None:
         self._bus.publish("log", {"level": level, "message": message})
+        logging.log(_LOG_LEVEL.get(str(level).lower(), logging.INFO), message)
 
     def progress(self, current: int, total: int, *, label: str = "") -> None:
         self._bus.publish("progress", {"current": current, "total": total, "label": label})

@@ -49,6 +49,22 @@ def _solicitud_sheets(path: str) -> list[str]:
         return []
 
 
+def _solicitud_tiene_envios(solicitud: str) -> bool:
+    try:
+        import pandas as pd
+
+        df = pd.read_excel(solicitud, sheet_name=0, engine="openpyxl")
+    except Exception:
+        return False
+    if "Correo Enviado" not in df.columns:
+        return False
+    for raw in df["Correo Enviado"]:
+        text = str(raw or "").strip().lower()
+        if text and text not in {"nan", "none"} and ("enviado" in text or "rebot" in text):
+            return True
+    return False
+
+
 def build_interactive_choices(stage_num: int, year: int, month: str) -> dict[str, Any]:
     month_path = _month_dir(year, month)
     solicitud = os.path.join(month_path, "Solicitud.xlsx")
@@ -96,6 +112,15 @@ def build_interactive_choices(stage_num: int, year: int, month: str) -> dict[str
             {"value": "CFT", "label": "Solo CFT"},
         ]
 
+    if stage_num == 0 and os.path.isfile(solicitud):
+        choices["solicitud_con_envios"] = _solicitud_tiene_envios(solicitud)
+    if stage_num == 5:
+        try:
+            from stage_operations import _plazo_recordatorio_cumplido
+
+            choices["recordatorio_disponible"] = _plazo_recordatorio_cumplido(year, month)
+        except Exception:
+            choices["recordatorio_disponible"] = False
     if stage_num == 5 and os.path.isfile(solicitud):
         try:
             import pandas as pd
@@ -104,9 +129,13 @@ def build_interactive_choices(stage_num: int, year: int, month: str) -> dict[str
             with pd.ExcelFile(solicitud, engine="openpyxl") as xls:
                 sheet = xls.sheet_names[0]
             df = pd.read_excel(solicitud, sheet_name=sheet, engine="openpyxl")
-            for col in ("Observaciones", "Observacion_Descartes", "Correo_Recepcion_Enviado"):
-                if col not in df.columns:
-                    df[col] = ""
+            mail_ops.asegurar_columnas_texto(
+                df,
+                "Observaciones",
+                "Observacion_Descartes",
+                "Correo_Recepcion_Enviado",
+                "Estado_Recepcion",
+            )
             choices["recepcion_preview"] = mail_ops.build_recepcion_preview(df)
         except Exception as exc:
             choices["recepcion_preview"] = {

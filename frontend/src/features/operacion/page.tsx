@@ -30,6 +30,8 @@ import { Stage4InteractivePanel } from "./interactive/stage4-interactive-panel";
 import { Stage7InteractivePanel } from "./interactive/stage7-interactive-panel";
 import { ClosePeriodPanel } from "./close-period-panel";
 import { MonthlyChecklistCard } from "./monthly-checklist-card";
+import { Button } from "@/shared/ui/button";
+import { EmptyState } from "@/shared/ui/empty-state";
 import { PageHeader } from "@/shared/ui/page-header";
 import { PeriodToolbar } from "./period-toolbar";
 import { PeriodSetupCard } from "./period-setup-card";
@@ -46,6 +48,7 @@ import {
 } from "@/shared/lib/default-period";
 import { PeriodOperationProvider } from "./period-operation-context";
 import { PeriodOperationBanner } from "./period-operation-banner";
+import { StageHeaderBanner } from "./stage-header-banner";
 import { isPeriodClosed } from "@/shared/lib/period-operation-guard";
 
 export function OperacionPage() {
@@ -61,6 +64,7 @@ export function OperacionPage() {
   const [maestroFile, setMaestroFile] = useState("");
   const [bdFile, setBdFile] = useState("");
   const [enableAutoClose, setEnableAutoClose] = useState(false);
+  const [openCreateToken, setOpenCreateToken] = useState(0);
   const [downloadDbPending, setDownloadDbPending] = useState(false);
   const prevJobStatusRef = useRef<OperationJob["status"] | null>(null);
 
@@ -186,6 +190,8 @@ export function OperacionPage() {
     return recommendForOperation(overview.data, selectedPeriod);
   }, [overview.data, selectedPeriod]);
 
+  const activeOverview = overview.data?.stages.find((s) => s.stage_num === activeStage);
+
   function handleSelectStage(stageNum: number, opts?: { remindersOnly?: boolean }) {
     setActiveStage(stageNum);
     setStage1RemindersOnly(stageNum === 1 ? Boolean(opts?.remindersOnly) : false);
@@ -203,6 +209,7 @@ export function OperacionPage() {
     if (activeStage === 0) {
       stagePanel = (
         <BridgedInteractivePanel
+          key={`stage-0-${selectedPeriod.year}-${selectedPeriod.month_name}`}
           stageNum={0}
           stageTitle={activeMeta.description}
           selectedPeriod={selectedPeriod}
@@ -250,7 +257,12 @@ export function OperacionPage() {
           disabled={periodBusy}
           noRecibidos={overview.data?.kpis?.no_recibidos ?? 0}
           onGoToNextStage={() => handleSelectStage(4)}
-          onGoToReminders={() => handleSelectStage(1, { remindersOnly: true })}
+          onGoToReminders={
+            overview.data?.kpis?.plazo_recordatorio_cumplido &&
+            (overview.data?.kpis?.recordatorios_pendientes ?? 0) > 0
+              ? () => handleSelectStage(1, { remindersOnly: true })
+              : undefined
+          }
         />
       );
     } else if (activeStage === 4) {
@@ -278,6 +290,7 @@ export function OperacionPage() {
     } else if ([5, 6, 8, 9, 10].includes(activeStage)) {
       stagePanel = (
         <BridgedInteractivePanel
+          key={`stage-${activeStage}-${selectedPeriod.year}-${selectedPeriod.month_name}`}
           stageNum={activeStage}
           stageTitle={activeMeta.description}
           selectedPeriod={selectedPeriod}
@@ -288,7 +301,9 @@ export function OperacionPage() {
           noRecibidos={overview.data?.kpis?.no_recibidos ?? 0}
           onGoToNextStage={() => handleSelectStage(Math.min(activeStage + 1, 10))}
           onGoToReminders={
-            activeStage === 5
+            activeStage === 5 &&
+            overview.data?.kpis?.plazo_recordatorio_cumplido &&
+            (overview.data?.kpis?.recordatorios_pendientes ?? 0) > 0
               ? () => handleSelectStage(1, { remindersOnly: true })
               : undefined
           }
@@ -318,6 +333,7 @@ export function OperacionPage() {
           apiKey={apiKey}
           onExportPeriod={() => void handleDownloadDbSnapshot()}
           exportPending={downloadDbPending}
+          openCreateToken={openCreateToken}
         />
 
         <PeriodOperationBanner />
@@ -338,7 +354,7 @@ export function OperacionPage() {
           />
         )}
 
-        <div className={activeTab === "avance" || activeTab === "cierre" ? "min-h-[320px]" : "grid min-h-[420px] gap-3 lg:grid-cols-[200px_1fr]"}>
+        <div className={activeTab === "avance" || activeTab === "cierre" ? "min-h-[320px]" : "grid min-h-[420px] gap-3 lg:grid-cols-[240px_1fr]"}>
           {activeTab !== "avance" && activeTab !== "cierre" && (
           <aside className="rounded-lg border border-border/80 bg-muted/30 p-2 lg:sticky lg:top-16 lg:self-start">
             {stagesQuery.isLoading ? (
@@ -369,7 +385,28 @@ export function OperacionPage() {
             />
 
             <div className="space-y-4 p-4 md:p-5">
-              {activeTab === "ejecutar" && (
+              {!selectedPeriod ? (
+                periods.isLoading ? (
+                  <p className="px-2 py-8 text-center text-sm text-muted-foreground">Cargando meses…</p>
+                ) : periods.isError ? (
+                  <EmptyState
+                    title="No se pudieron cargar los meses"
+                    description="En Ajustes pega la clave del archivo .env (BH_API_KEY) y pulsa Guardar y probar."
+                  />
+                ) : (
+                  <EmptyState
+                    title="No hay un mes de trabajo"
+                    description="El panel del paso queda vacío hasta que exista un mes. Créalo y aquí aparecerán las acciones."
+                    action={
+                      <Button type="button" onClick={() => setOpenCreateToken((n) => n + 1)}>
+                        Nuevo mes
+                      </Button>
+                    }
+                  />
+                )
+              ) : null}
+
+              {selectedPeriod && activeTab === "ejecutar" && (
                 <div className="space-y-3">
                   {recommendation &&
                     recommendation.kind !== "wait" &&
@@ -378,6 +415,9 @@ export function OperacionPage() {
                         <p className="min-w-0 text-muted-foreground">
                           <span className="font-medium text-foreground">Siguiente:</span>{" "}
                           {recommendation.title}
+                          {recommendation.message ? (
+                            <span className="mt-0.5 block text-xs">{recommendation.message}</span>
+                          ) : null}
                         </p>
                         {recommendation.stage_num != null && (
                           <button
@@ -396,11 +436,12 @@ export function OperacionPage() {
                         )}
                       </div>
                     )}
+                  <StageHeaderBanner stage={activeOverview} />
                   {stagePanel}
                 </div>
               )}
 
-              {activeTab === "avance" && (
+              {selectedPeriod && activeTab === "avance" && (
                 <ExcelAvancePanel
                   baseUrl={baseUrl}
                   apiKey={apiKey}
@@ -410,7 +451,7 @@ export function OperacionPage() {
                 />
               )}
 
-              {activeTab === "cierre" && selectedPeriod && (
+              {selectedPeriod && activeTab === "cierre" && (
                 <div className="mx-auto max-w-2xl space-y-3">
                   <p className="text-sm text-muted-foreground">
                     Tras el informe: Contabilidad valida → marcas OK aquí → cierras el mes.
@@ -490,7 +531,7 @@ export function OperacionPage() {
                 </div>
               )}
 
-              {activeTab === "seguimiento" && (
+              {selectedPeriod && activeTab === "seguimiento" && (
                 <div className="space-y-4">
                   <div>
                     <p className="mb-2 text-2xs font-semibold uppercase tracking-[0.06em] text-muted-foreground">
@@ -539,7 +580,7 @@ export function OperacionPage() {
                 </div>
               )}
 
-              {activeTab === "avanzado" && (
+              {selectedPeriod && activeTab === "avanzado" && (
                 <div className="space-y-4">
                   <p className="text-[0.8125rem] leading-snug text-muted-foreground">
                     Solo si necesitas encadenar pendientes o recuperar la bandeja de envíos.

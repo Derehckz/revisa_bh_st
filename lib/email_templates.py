@@ -66,14 +66,17 @@ def plazo_por_tipo(
     horario_recordatorio: str | None = None,
 ) -> tuple[str, str]:
     """Plazos explícitos (preferidos) o fallback a config global."""
+    def _plazo(value: str) -> str:
+        return " ".join(str(value or "").split())
+
     if tipo == "original":
         return (
-            (fecha_limite_recepcion or config.ULT_FECHA_RECEPCION),
-            (horario_recepcion or config.HORARIO_RECEPCION),
+            _plazo(fecha_limite_recepcion or config.ULT_FECHA_RECEPCION),
+            _plazo(horario_recepcion or config.HORARIO_RECEPCION),
         )
     return (
-        (fecha_limite_recordatorio or config.ULT_FECHA_RECORDATORIO),
-        (horario_recordatorio or config.HORARIO_RECORDATORIO),
+        _plazo(fecha_limite_recordatorio or config.ULT_FECHA_RECORDATORIO),
+        _plazo(horario_recordatorio or config.HORARIO_RECORDATORIO),
     )
 
 
@@ -102,6 +105,11 @@ def generar_cuerpo_solicitud(
         fecha_limite_recordatorio=fecha_limite_recordatorio,
         horario_recordatorio=horario_recordatorio,
     )
+    import plazo_correo
+
+    plazo_texto = plazo_correo.plazo_escrito(fecha_limite, horario_limite) or (
+        f"{fecha_limite} a las {horario_limite}"
+    )
     titulo = "📄 Solicitud de Boleta de Honorarios"
     titulo_color = "#2E8B57"
     subtitulo = f"Proceso iniciado para {mes.capitalize()} {año}"
@@ -109,7 +117,7 @@ def generar_cuerpo_solicitud(
     estado_banner_title = "📋 Instrucciones"
     motivo_texto = (
         f"Junto con saludar cordialmente, Le informamos que se ha iniciado el proceso de emisión de boletas de honorarios correspondientes al mes de <strong>{mes.capitalize()}</strong>. "
-        f"Las boletas serán recepcionadas <strong>hasta el día {fecha_limite}, a las {horario_limite}</strong> (plazo impostergable)."
+        f"Las boletas serán recepcionadas <strong>hasta el {plazo_texto}</strong> (plazo impostergable)."
     )
     if tipo != "original":
         titulo = "⏰ Recordatorio: Boleta de Honorarios"
@@ -117,7 +125,7 @@ def generar_cuerpo_solicitud(
         subtitulo = f"Pendiente de envío para {mes.capitalize()} {año}"
         motivo_texto = (
             f"Hasta la fecha no hemos recibido la Boleta de Honorarios en formato XML y PDF correspondiente al mes de <strong>{mes.capitalize()}</strong>. "
-            f"Le solicitamos enviar la documentación <strong>hasta el día {fecha_limite}, a las {horario_limite}</strong> (plazo impostergable)."
+            f"Le solicitamos enviar la documentación <strong>hasta el {plazo_texto}</strong> (plazo impostergable)."
         )
 
     lista_xml = _xml_destinos_html()

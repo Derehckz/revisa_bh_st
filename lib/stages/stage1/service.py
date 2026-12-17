@@ -36,16 +36,16 @@ def _batch_preview_table(
     if tipo_envio == "recordatorio":
         fecha_mostrar = fecha_limite or config.ULT_FECHA_RECORDATORIO
         horario_mostrar = horario_limite or config.HORARIO_RECORDATORIO
-        fecha_label = "Fecha límite recordatorio"
-        hora_label = "Horario límite recordatorio"
     else:
         fecha_mostrar = fecha_limite or config.ULT_FECHA_RECEPCION
         horario_mostrar = horario_limite or config.HORARIO_RECEPCION
-        fecha_label = "Fecha límite recepción"
-        hora_label = "Horario límite recepción"
+    import plazo_correo
+
+    plazo_mostrar = plazo_correo.plazo_escrito(fecha_mostrar, horario_mostrar) or (
+        f"{fecha_mostrar} a las {horario_mostrar}"
+    )
     rows = [
-        (fecha_label, str(fecha_mostrar)),
-        (hora_label, str(horario_mostrar)),
+        ("Plazo", plazo_mostrar),
         ("Correos a enviar", str(cantidad)),
         ("Tipo", tipo_envio),
         ("Período", f"{mes} {ano}"),
@@ -59,7 +59,7 @@ def _batch_preview_table(
     if df is not None and indices is not None and len(indices) > 0:
         import email_templates as templates
 
-        shown = list(indices)[:40]
+        shown = list(indices)
         sample_rows: list[tuple[str, str]] = []
         for idx in shown:
             monto_raw = df.at[idx, "CUS_TOT_HON"] if "CUS_TOT_HON" in df.columns else None
@@ -74,11 +74,30 @@ def _batch_preview_table(
                 )
             )
         ui.table(
-            f"Destinatarios ({min(40, len(indices))}/{len(indices)})",
+            f"Destinatarios ({len(indices)}/{len(indices)})",
             sample_rows,
         )
-        if len(indices) > 40:
-            ui.log(f"... y {len(indices) - 40} destinatarios más", level="info")
+
+
+def _avisar_filas_duplicadas(ui: InteractionPort, df, indices) -> None:
+    """Avisa docentes con más de una fila: cada fila sale como un correo propio."""
+    if df is None or indices is None or "Email_Docente" not in df.columns:
+        return
+    counts: dict[str, int] = {}
+    for idx in indices:
+        email = utils.email_from_cell(df.at[idx, "Email_Docente"]).lower()
+        if not email:
+            continue
+        counts[email] = counts.get(email, 0) + 1
+    repetidos = sum(1 for n in counts.values() if n > 1)
+    filas = sum(n for n in counts.values() if n > 1)
+    if not repetidos:
+        return
+    ui.log(
+        f"{repetidos} docente(s) tienen más de una fila ({filas} filas). "
+        "Cada fila corresponde a una institución y sale como un correo propio.",
+        level="warning",
+    )
 
 
 def _confirm_envio_message(
@@ -236,12 +255,38 @@ class Stage1Service:
             return {"ok": False}
 
         ui.log(f"Análisis de {len(df)} filas…", level="info")
+        confirmadas = mail_ops.reconciliar_pendientes_confirmacion(ui, df, tipo="original")
+        rebotes = mail_ops.reconciliar_rebotes(ui, df, tipo="original")
+        if confirmadas or rebotes:
+            if bh_excel_workbook.replace_sheet_atomically(ruta_archivo_excel, hoja_seleccionada, df):
+                ui.log("Excel actualizado con confirmaciones y rebotes de Outlook.", level="info")
+                try:
+                    from db.period_projector import project_dataframe
+
+                    mes_num = (
+                        config.MESES_ES.index(mes_seleccionado) + 1
+                        if mes_seleccionado in config.MESES_ES
+                        else 0
+                    )
+                    if mes_num > 0:
+                        project_dataframe(
+                            year=int(ano_seleccionado),
+                            month_num=mes_num,
+                            month_name=mes_seleccionado,
+                            df=df,
+                        )
+                except Exception as exc:
+                    ui.log(f"No se pudo actualizar Avance en la base: {exc}", level="warning")
+            else:
+                ui.log("No se pudo guardar el Excel tras revisar Outlook.", level="error")
+                return {"ok": False}
         envio_col = df[columna_envio].astype(str).str.lower().str.strip()
         estado_col = df[columna_estado].astype(str).str.lower().str.strip()
 
         indices_sin_envio = df[
             ~envio_col.str.contains(r"enviado \(original\)", na=False)
             & ~envio_col.str.contains(r"enviado \(recordatorio\)", na=False)
+            & ~envio_col.str.contains(r"pendiente de confirmar", na=False)
             & ~estado_col.str.contains(r"\brecibido\b", na=False)
         ].index
 
@@ -284,6 +329,7 @@ class Stage1Service:
                 f"y {len(invalidos_original)} sin correo (no se envían).",
                 level="warning",
             )
+        _avisar_filas_duplicadas(ui, df, indices_sin_envio)
 
         resumen_rec = reminder_policy.resumen_recordatorios(df, columna_estado, columna_recordatorios)
         ui.table(
@@ -315,11 +361,29 @@ class Stage1Service:
         from settings import get_bool_setting
 
         use_ctx_deadlines = get_bool_setting("BH_DEADLINES_VIA_CONTEXT", True)
+        import plazo_correo
+
+        fecha_recepcion = plazo_correo.fecha_escrita(
+            ctx.fecha_limite_recepcion or config.ULT_FECHA_RECEPCION
+        )
+        hora_recepcion = plazo_correo.parse_hora(ctx.horario_recepcion or config.HORARIO_RECEPCION)
+        fecha_recordatorio = plazo_correo.fecha_escrita(
+            ctx.fecha_limite_recordatorio or config.ULT_FECHA_RECORDATORIO
+        )
+        hora_recordatorio = plazo_correo.parse_hora(
+            ctx.horario_recordatorio or config.HORARIO_RECORDATORIO
+        )
+        if not all((fecha_recepcion, hora_recepcion, fecha_recordatorio, hora_recordatorio)):
+            ui.log(
+                "No se pudieron leer los plazos. Usa una fecha y una hora válidas.",
+                level="error",
+            )
+            return {"ok": False}
         deadline_kwargs = {
-            "fecha_limite_recepcion": ctx.fecha_limite_recepcion or config.ULT_FECHA_RECEPCION,
-            "horario_recepcion": ctx.horario_recepcion or config.HORARIO_RECEPCION,
-            "fecha_limite_recordatorio": ctx.fecha_limite_recordatorio or config.ULT_FECHA_RECORDATORIO,
-            "horario_recordatorio": ctx.horario_recordatorio or config.HORARIO_RECORDATORIO,
+            "fecha_limite_recepcion": fecha_recepcion,
+            "horario_recepcion": hora_recepcion,
+            "fecha_limite_recordatorio": fecha_recordatorio,
+            "horario_recordatorio": hora_recordatorio,
         }
 
         prev_fecha = config.ULT_FECHA_RECEPCION
@@ -346,16 +410,46 @@ class Stage1Service:
             )
             ui.log(
                 "Plazos de este envío: "
-                f"recepción {deadline_kwargs['fecha_limite_recepcion']} "
-                f"{deadline_kwargs['horario_recepcion']} | "
-                f"recordatorio {deadline_kwargs['fecha_limite_recordatorio']} "
-                f"{deadline_kwargs['horario_recordatorio']}",
+                f"recepción {plazo_correo.plazo_escrito(deadline_kwargs['fecha_limite_recepcion'], deadline_kwargs['horario_recepcion'])} | "
+                f"recordatorio {plazo_correo.plazo_escrito(deadline_kwargs['fecha_limite_recordatorio'], deadline_kwargs['horario_recordatorio'])}",
                 level="info",
             )
         except Exception as exc:
             ui.log(f"No se pudieron guardar plazos del período: {exc}", level="warning")
 
         stats_total: dict[str, int] = {}
+
+        def _sync_db() -> None:
+            try:
+                from db.period_projector import project_dataframe
+
+                mes_num = (
+                    config.MESES_ES.index(mes_seleccionado) + 1
+                    if mes_seleccionado in config.MESES_ES
+                    else 0
+                )
+                if mes_num < 1:
+                    return
+                proj = project_dataframe(
+                    year=int(ano_seleccionado),
+                    month_num=mes_num,
+                    month_name=mes_seleccionado,
+                    df=df,
+                )
+                ui.log(
+                    f"Avance actualizado: {proj.get('projected', 0)} fila(s) en la base.",
+                    level="info",
+                )
+            except Exception as exc:
+                ui.log(f"No se pudo actualizar Avance en la base: {exc}", level="warning")
+
+        def _persist_excel() -> bool:
+            saved = bh_excel_workbook.replace_sheet_atomically(
+                ruta_archivo_excel, hoja_seleccionada, df
+            )
+            if saved:
+                _sync_db()
+            return saved
 
         def _send_mail(indices, tipo: str):
             return mail_ops.enviar_correos(
@@ -366,6 +460,7 @@ class Stage1Service:
                 force_resend=ctx.force_resend,
                 allow_send=True,
                 supervision_mode=ctx.supervision_mode,
+                persist_excel=_persist_excel,
                 **deadline_kwargs,
             )
 
@@ -459,6 +554,8 @@ class Stage1Service:
             guardado_ok = bh_excel_workbook.replace_sheet_atomically(
                 ruta_archivo_excel, hoja_seleccionada, df
             )
+            if guardado_ok:
+                _sync_db()
             return {
                 "ok": False,
                 "cancelled": True,
@@ -466,13 +563,30 @@ class Stage1Service:
                 "stats": stats_total,
             }
 
+        rebotes_final = mail_ops.reconciliar_rebotes(ui, df, tipo="original")
+        if rebotes_final:
+            stats_total["failed"] = stats_total.get("failed", 0) + rebotes_final
+            stats_total["sent"] = max(0, stats_total.get("sent", 0) - rebotes_final)
+
         guardado_ok = bh_excel_workbook.replace_sheet_atomically(
             ruta_archivo_excel, hoja_seleccionada, df
         )
         if guardado_ok:
             ui.log(f"Excel guardado: {ruta_archivo_excel}", level="success")
+            _sync_db()
         else:
             ui.log("Envíos OK pero Excel no guardado (revisar bloqueos/backup).", level="error")
+        envio_completo = (
+            guardado_ok
+            and stats_total.get("failed", 0) == 0
+            and stats_total.get("unconfirmed", 0) == 0
+            and rebotes_final == 0
+        )
+        if not envio_completo and guardado_ok:
+            ui.log(
+                "El paso 1 no queda cerrado: hay envíos fallidos, rebotes o correos sin confirmar en Outlook.",
+                level="error",
+            )
         if not use_ctx_deadlines:
             config.ULT_FECHA_RECEPCION = prev_fecha
             config.HORARIO_RECEPCION = prev_hora
@@ -487,6 +601,11 @@ class Stage1Service:
                 "stats": stats_total,
             },
         )
-        if guardado_ok:
+        if envio_completo:
             ui.header("Proceso finalizado", "Correos procesados")
-        return {"ok": guardado_ok, "stats": stats_total, "excel_path": ruta_archivo_excel}
+        return {
+            "ok": envio_completo,
+            "stats": stats_total,
+            "excel_path": ruta_archivo_excel,
+            "excel_saved": guardado_ok,
+        }

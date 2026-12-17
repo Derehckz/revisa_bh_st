@@ -139,6 +139,18 @@ class TestStage5Audience(unittest.TestCase):
         self.assertEqual(len(preview["candidates"]), 2)
         self.assertEqual(preview["candidates"][1]["reenvio_tipo"], "boleta_incorrecta")
 
+    def test_descartes_nan_es_recordatorio(self):
+        fila = {
+            "Estado_Recepcion": "NO RECIBIDO",
+            "Observaciones": "Aún no recibimos una boleta válida.",
+            "Observacion_Descartes": float("nan"),
+        }
+        self.assertEqual(mail_ops.clasificar_reenvio_tipo(fila), "recordatorio")
+        problema, detalle = mail_ops.problema_desde_fila(fila)
+        self.assertIn("recordatorio", problema.lower())
+        self.assertNotIn("anular", problema.lower())
+        self.assertEqual(detalle, "")
+
     def test_problema_desde_fila_recordatorio_si_no_recibido_sin_boleta(self):
         problema, detalle = mail_ops.problema_desde_fila(
             {

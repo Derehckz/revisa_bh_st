@@ -23,9 +23,23 @@ PREFIJO = config.PREFIJO
 console = utils.console
 
 
+def _location_code(location) -> str:
+    """Excel puede entregar 508 o 508.0."""
+    text = str(location or "").strip()
+    if not text or text.lower() == "nan":
+        return ""
+    try:
+        number = float(text)
+    except ValueError:
+        return text
+    if number.is_integer():
+        return str(int(number))
+    return text
+
+
 def obtener_institucion(location):
     """Mapea LOCATION a IP o CFT."""
-    loc = str(location).strip()
+    loc = _location_code(location)
     if loc == "508":
         return "IP"
     elif loc == "114":

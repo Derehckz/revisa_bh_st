@@ -168,8 +168,8 @@ def params_schema_for_stage(stage_num: int) -> list[dict[str, Any]]:
                 "send",
                 cli="--send",
                 label="Enviar correos reales",
-                default=True,
-                help_text="Activo = despacho real por Outlook. Desmárcalo solo para simular.",
+                default=False,
+                help_text="Desmarcado = solo vista previa. Márcalo para despachar por Outlook.",
             ),
             _param_field("force_resend", cli="--force-resend", label="Forzar reenvío (ignora idempotencia)"),
             _param_field("strict", cli="--strict", label="Validación estricta del Excel"),
@@ -226,8 +226,8 @@ def params_schema_for_stage(stage_num: int) -> list[dict[str, Any]]:
                 "send",
                 cli="--send",
                 label="Enviar confirmaciones OK y observaciones (reenvío)",
-                default=True,
-                help_text="Activo = despacho real por Outlook desde web o consola.",
+                default=False,
+                help_text="Desmarcado = solo vista previa. Márcalo para despachar por Outlook.",
             ),
             _param_field("force_resend", cli="--force-resend", label="Forzar reenvío"),
             _param_field(
@@ -244,8 +244,8 @@ def params_schema_for_stage(stage_num: int) -> list[dict[str, Any]]:
                 "send",
                 cli="--send",
                 label="Enviar correos de pago",
-                default=True,
-                help_text="Activo = despacho real por Outlook desde web o consola.",
+                default=False,
+                help_text="Desmarcado = solo vista previa. Márcalo para despachar por Outlook.",
             ),
             _param_field(
                 "fecha_pago",
@@ -341,6 +341,22 @@ def validate_stage_params(stage_num: int, params: dict[str, Any]) -> None:
 
     if stage_num == 7 and params.get("send") and not params.get("fecha_pago"):
         raise ValueError("fecha_pago es obligatoria cuando send=true en el paso 7")
+
+    if stage_num == 0:
+        import stage_interactive_options
+
+        solicitud = os.path.join(config.RAIZ, str(year), str(month), "Solicitud.xlsx")
+        if (
+            year is not None
+            and month
+            and os.path.isfile(solicitud)
+            and stage_interactive_options._solicitud_tiene_envios(solicitud)
+            and not params.get("confirm_overwrite_sent")
+        ):
+            raise ValueError(
+                "Ya hay correos enviados en este mes. Regenerar la solicitud borra esas marcas. "
+                "Confirma la regeneración solo si es necesario."
+            )
 
     if stage_num == 2:
         if not params.get("fecha_inicio") or not params.get("fecha_fin"):

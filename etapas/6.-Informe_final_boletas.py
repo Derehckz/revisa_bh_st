@@ -13,16 +13,31 @@ from db.period_projector import project_dataframe
 
 RAIZ = config.RAIZ
 
+def _location_code(location) -> str:
+    """Excel puede entregar 508 o 508.0; el informe compara el código entero."""
+    text = str(location or "").strip()
+    if not text or text.lower() == "nan":
+        return ""
+    try:
+        number = float(text)
+    except ValueError:
+        return text
+    if number.is_integer():
+        return str(int(number))
+    return text
+
+
 def obtener_ins(location):
-    if str(location) == "508":
+    code = _location_code(location)
+    if code == "508":
         return "IPS"
-    elif str(location) == "114":
+    elif code == "114":
         return "CFT"
     else:
         return ""
 
 def obtener_nombre_sede(location):
-    if str(location) in ["508", "114"]:
+    if _location_code(location) in ("508", "114"):
         return "Matriz LL"
     else:
         return ""

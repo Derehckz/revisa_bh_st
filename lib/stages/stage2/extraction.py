@@ -186,6 +186,7 @@ def guardar_adjuntos(
     contador_guardados = 0
     contador_pdf = 0
     contador_xml = 0
+    vistos: set[str] = set()
     total = len(rutas_a_guardar)
 
     for pos, (att, ruta_final, msg) in enumerate(rutas_a_guardar, start=1):
@@ -213,12 +214,15 @@ def guardar_adjuntos(
                 att.SaveAsFile(ruta_decidida)
                 logging.info(f"Guardado: {ruta_decidida}")
                 ui.emit("file.saved", {"path": ruta_decidida, "name": att.FileName})
-                contador_guardados += 1
+                clave = os.path.abspath(ruta_decidida)
                 ext = os.path.splitext(ruta_decidida)[1].lower()
-                if ext == ".xml":
-                    contador_xml += 1
-                elif ext == ".pdf":
-                    contador_pdf += 1
+                if clave not in vistos:
+                    vistos.add(clave)
+                    contador_guardados += 1
+                    if ext == ".xml":
+                        contador_xml += 1
+                    elif ext == ".pdf":
+                        contador_pdf += 1
                 periodo_id = file_repository.get_or_create_periodo(
                     anio=int(anio),
                     mes_num=int(fecha_msg.month),
@@ -232,7 +236,7 @@ def guardar_adjuntos(
                     tamano_bytes=None,
                     fecha_origen=fecha_msg if isinstance(fecha_msg, datetime) else None,
                 )
-        except OSError as e:
+        except Exception as e:
             logging.error(f"Error guardando {att.FileName}: {e}")
             ui.log(f"Error guardando {att.FileName}: {e}", level="error")
 

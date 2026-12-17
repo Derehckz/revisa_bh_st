@@ -25,6 +25,7 @@ type SessionMeta = {
   status: string;
   year: number;
   month: string;
+  params?: Record<string, unknown>;
 };
 
 export function isSessionRunning(status?: string | null): boolean {
@@ -64,6 +65,7 @@ export function useInteractiveSession(baseUrl: string, apiKey: string) {
   const sessionRef = useRef<SessionMeta | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const manualCloseRef = useRef(false);
+  const restoreSeqRef = useRef(0);
 
   sessionRef.current = session;
 
@@ -87,6 +89,10 @@ export function useInteractiveSession(baseUrl: string, apiKey: string) {
     if (TERMINAL_SESSION.has(ev.type)) {
       setPendingPrompt(null);
       setSession((s) => (s ? { ...s, status: ev.type.replace("session.", "") } : s));
+      if (ev.type === "session.failed") {
+        const msg = String(ev.payload?.message || "").trim();
+        if (msg) setError(msg);
+      }
       // KPIs / estados de pasos / Excel options sin F5
       refreshRef.current();
     }
@@ -139,8 +145,62 @@ export function useInteractiveSession(baseUrl: string, apiKey: string) {
     [apiKey, appendEvent, baseUrl]
   );
 
+  const restoreLastSession = useCallback(
+    async (stageNum: number, year: number, month: string) => {
+      const current = sessionRef.current;
+      if (
+        current &&
+        current.stage_num === stageNum &&
+        Number(current.year) === Number(year) &&
+        current.month === month
+      ) {
+        return current;
+      }
+      const restoreSeq = ++restoreSeqRef.current;
+      if (reconnectTimerRef.current) {
+        clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
+      }
+      wsRef.current?.close();
+      wsRef.current = null;
+      setConnected(false);
+      const q = new URLSearchParams({ year: String(year), month });
+      const res = await fetch(
+        `${baseUrl}/operations/interactive/stages/${stageNum}/latest?${q}`,
+        { headers: { "x-api-key": apiKey, "x-request-id": `ui-${Date.now()}` } }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (restoreSeq !== restoreSeqRef.current) return null;
+      if (!res.ok) return null;
+      const meta = (data as { session?: SessionMeta | null }).session ?? null;
+      if (meta && (meta.stage_num !== stageNum || Number(meta.year) !== Number(year) || meta.month !== month)) {
+        return null;
+      }
+      if (!meta) {
+        setSession(null);
+        setEvents([]);
+        lastSeqRef.current = 0;
+        return null;
+      }
+      const loaded = Array.isArray((data as { events?: InteractiveEvent[] }).events)
+        ? ((data as { events: InteractiveEvent[] }).events ?? [])
+        : [];
+      setSession(meta);
+      setEvents(loaded);
+      lastSeqRef.current = loaded.reduce((max, ev) => Math.max(max, ev.seq ?? 0), 0);
+      setPendingPrompt(null);
+      setError(null);
+      if (isSessionRunning(meta.status)) {
+        connect(meta.id);
+      }
+      return meta;
+    },
+    [apiKey, baseUrl, connect]
+  );
+
   const startSession = useCallback(
     async (stageNum: number, body: Record<string, unknown>) => {
+      restoreSeqRef.current += 1;
       setError(null);
       setEvents([]);
       setPendingPrompt(null);
@@ -294,9 +354,34 @@ export function useInteractiveSession(baseUrl: string, apiKey: string) {
     error,
     activeSessionId,
     startSession,
+    restoreLastSession,
     attachToSession,
     cancelSessionById,
     respond,
     cancelSession,
   };
+}
+
+export function useRestoreLastSession(
+  restoreLastSession: (
+    stageNum: number,
+    year: number,
+    month: string
+  ) => Promise<SessionMeta | null>,
+  stageNum: number,
+  year: number,
+  month: string,
+  session?: { id: string; stage_num: number; year: number; month: string } | null
+) {
+  useEffect(() => {
+    if (
+      session &&
+      session.stage_num === stageNum &&
+      Number(session.year) === Number(year) &&
+      session.month === month
+    ) {
+      return;
+    }
+    void restoreLastSession(stageNum, year, month);
+  }, [restoreLastSession, stageNum, year, month, session]);
 }

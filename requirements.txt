@@ -11,8 +11,8 @@ rich==13.9.4
 colorama==0.4.6
 tqdm==4.67.0
 
-# Windows: Outlook (envío/extracción de correos); 311 incluye rueda cp314
-pywin32==311
+# Windows: Outlook COM. En macOS el correo usa automatización de Outlook y este paquete no se instala.
+pywin32==311; sys_platform == "win32"
 
 # Base de datos y migraciones
 sqlalchemy==2.0.49
@@ -20,6 +20,8 @@ psycopg[binary]==3.3.3
 alembic==1.18.4
 fastapi==0.115.12
 uvicorn==0.34.0
+# Sesiones en vivo de Operación (sin esto uvicorn rechaza el WebSocket).
+websockets==15.0.1
 python-multipart==0.0.20
 
 # Opcionales para script 9 (revisión carpetas IP/CFT con OCR):

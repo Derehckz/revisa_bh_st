@@ -75,7 +75,7 @@ class Stage1Context:
             strict=bool(params.get("strict")),
             force_resend=bool(params.get("force_resend")),
             fecha_limite_recepcion=(
-                str(params["fecha_limite_recepcion"]).strip()
+                " ".join(str(params["fecha_limite_recepcion"]).split())
                 if params.get("fecha_limite_recepcion")
                 else None
             ),
@@ -85,7 +85,7 @@ class Stage1Context:
                 else None
             ),
             fecha_limite_recordatorio=(
-                str(params["fecha_limite_recordatorio"]).strip()
+                " ".join(str(params["fecha_limite_recordatorio"]).split())
                 if params.get("fecha_limite_recordatorio")
                 else None
             ),

@@ -1,6 +1,7 @@
 """Etapa 2 — extracción XML/PDF desde Outlook."""
 from __future__ import annotations
 
+import logging
 import os
 
 import utils
@@ -75,6 +76,7 @@ class Stage2Service:
                 progress_log=lambda m: ui.log(m, level="info"),
             )
             bandeja = outlook_ns.GetDefaultFolder(6)
+            ui.log("Leyendo la bandeja de Outlook…", level="info")
             mensajes = filtrar_correos_por_fecha(bandeja, fecha_inicio, fecha_fin)
         except SessionCancelled:
             ui.log("Cancelado mientras se abría Outlook.", level="warning")
@@ -165,13 +167,27 @@ class Stage2Service:
             ],
         )
 
-        if ctx.dry_run:
+        if faltantes:
+            logging.error(
+                "El paso 2 no queda OK: faltan %s adjunto(s) en disco.",
+                len(faltantes),
+            )
+            ui.log(
+                "El paso 2 no queda OK: hay adjuntos de boleta que no están en disco. "
+                "No sigas al paso 3 hasta volver a bajarlos.",
+                level="error",
+            )
+        elif ctx.dry_run:
             ui.log("Simulación: no se escribieron archivos.", level="warning")
         else:
+            logging.info(
+                "Proceso finalizado. Adjuntos guardados: %s. Faltantes: 0.",
+                stats["guardados"],
+            )
             ui.log("Proceso finalizado.", level="success")
 
         result = {
-            "ok": True,
+            "ok": not faltantes,
             "emails": emails_ok,
             "log_file": log_file,
             "duplicate_policy": politica,

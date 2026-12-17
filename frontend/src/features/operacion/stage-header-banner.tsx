@@ -7,6 +7,7 @@ const STATUS_LABEL: Record<StageUiStatus, string> = {
   RUNNING: "Ejecutando",
   OK: "Completado",
   ERROR: "Falló",
+  PENDING: "Pendiente",
 };
 
 const STATUS_TONE: Record<StageUiStatus, "default" | "success" | "danger" | "warning"> = {
@@ -15,6 +16,7 @@ const STATUS_TONE: Record<StageUiStatus, "default" | "success" | "danger" | "war
   RUNNING: "warning",
   OK: "success",
   ERROR: "danger",
+  PENDING: "warning",
 };
 
 type Props = {
@@ -30,6 +32,9 @@ export function StageHeaderBanner({ stage }: Props) {
     <div className="flex flex-wrap items-center gap-2 rounded-md border border-border/80 bg-muted/40 px-3 py-2 text-[0.8125rem]">
       <span className="text-muted-foreground">Estado</span>
       <Badge tone={STATUS_TONE[stage.ui_status]}>{STATUS_LABEL[stage.ui_status]}</Badge>
+      {stage.status_detail ? (
+        <span className="text-muted-foreground">{stage.status_detail}</span>
+      ) : null}
       {last && (
         <span className="text-muted-foreground">
           Última ({last.source === "filesystem" ? "consola" : "web"}):{" "}

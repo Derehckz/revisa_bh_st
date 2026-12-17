@@ -4,7 +4,7 @@ import type { Period, Step0OptionsResponse } from "@/shared/api/types";
 import { Button } from "@/shared/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/shared/ui/card";
 import type { UseQueryResult } from "@tanstack/react-query";
-import { isSessionRunning, useInteractiveSession } from "./use-interactive-session";
+import { isSessionRunning, useInteractiveSession, useRestoreLastSession } from "./use-interactive-session";
 import { usePeriodOperationGuard } from "../period-operation-context";
 import {
   InteractivePeriodExcelFields,
@@ -41,11 +41,19 @@ export function Stage4InteractivePanel({
     error,
     activeSessionId,
     startSession,
+    restoreLastSession,
     attachToSession,
     cancelSessionById,
     respond,
     cancelSession,
   } = useInteractiveSession(baseUrl, apiKey);
+  useRestoreLastSession(
+    restoreLastSession,
+    4,
+    selectedPeriod.year,
+    selectedPeriod.month_name,
+    session
+  );
   const [periodExcel, setPeriodExcel] = useState(excelDefaults);
   useSyncPeriodExcelDefaults(excelDefaults, setPeriodExcel);
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -142,14 +150,14 @@ export function Stage4InteractivePanel({
                 options={options}
                 values={periodExcel}
                 onChange={setPeriodExcel}
-                disabled={Boolean(session) || disabled}
+                disabled={running || disabled}
               />
               <label className="flex items-center gap-2 text-sm">
                 <input
                   type="checkbox"
                   checked={strict}
                   onChange={(e) => setStrict(e.target.checked)}
-                  disabled={Boolean(session) || disabled}
+                  disabled={running || disabled}
                 />
                 Validación estricta de columnas
               </label>
@@ -158,7 +166,7 @@ export function Stage4InteractivePanel({
                   type="checkbox"
                   checked={overwrite}
                   onChange={(e) => setOverwrite(e.target.checked)}
-                  disabled={Boolean(session) || disabled}
+                  disabled={running || disabled}
                 />
                 Sobrescribir filas que ya tenían datos extraídos
               </label>
@@ -265,7 +273,7 @@ export function Stage4InteractivePanel({
         <summary className="text-sm cursor-pointer">Ver detalle técnico</summary>
         <div className="font-mono text-xs max-h-64 overflow-y-auto bg-muted/20 rounded p-2 space-y-0.5 mt-2">
           {logs.map((e) => (
-            <div key={e.seq}>{String(e.payload.message ?? "")}</div>
+            <div key={e.seq}>{String(e.payload?.message ?? "")}</div>
           ))}
         </div>
       </details>

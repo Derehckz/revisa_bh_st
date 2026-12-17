@@ -253,8 +253,9 @@ export function ExcelAvancePanel({ baseUrl, apiKey, year, month, layout = "embed
             XML {data.archivos_mes.xml} · PDF {data.archivos_mes.pdf}
           </p>
           <p className="text-2xs text-muted-foreground/90">
-            Se actualiza al vuelo (cada ~10 s). El paso 2 solo guarda archivos en la carpeta; recepción y
-            XML se actualizan con los pasos 3 y 4.
+            Se actualiza al vuelo (cada ~10 s). El correo sigue al paso 1. Al bajar boletas, Avance
+            cruza los XML de la carpeta con la solicitud. El paso 3 deja la marca oficial y el paso 4
+            completa la extracción.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -287,7 +288,7 @@ export function ExcelAvancePanel({ baseUrl, apiKey, year, month, layout = "embed
       <div
         className={cn(
           "grid shrink-0 gap-2",
-          isFull ? "grid-cols-2 lg:grid-cols-4" : "sm:grid-cols-2 xl:grid-cols-4 gap-3"
+          isFull ? "grid-cols-2 lg:grid-cols-5" : "sm:grid-cols-2 xl:grid-cols-5 gap-3"
         )}
       >
         <ProgressBlock
@@ -330,6 +331,29 @@ export function ExcelAvancePanel({ baseUrl, apiKey, year, month, layout = "embed
                   data.recordatorios.con_recordatorio
                     ? `Con recordatorio ${data.recordatorios.con_recordatorio}`
                     : null,
+                ]
+          }
+        />
+        <ProgressBlock
+          compact={isFull}
+          title="Correo recepción"
+          primary={`${(data.correo_recepcion?.confirmacion ?? 0) + (data.correo_recepcion?.observacion ?? 0) + (data.correo_recepcion?.recordatorio ?? 0)}/${total}`}
+          percent={pct(
+            (data.correo_recepcion?.confirmacion ?? 0) +
+              (data.correo_recepcion?.observacion ?? 0) +
+              (data.correo_recepcion?.recordatorio ?? 0),
+            total
+          )}
+          lines={
+            isFull
+              ? [
+                  `Conf. ${data.correo_recepcion?.confirmacion ?? 0} · Obs. ${data.correo_recepcion?.observacion ?? 0} · Rec. ${data.correo_recepcion?.recordatorio ?? 0}`,
+                ]
+              : [
+                  `Confirmaciones ${data.correo_recepcion?.confirmacion ?? 0}`,
+                  `Observaciones ${data.correo_recepcion?.observacion ?? 0}`,
+                  `Recordatorios ${data.correo_recepcion?.recordatorio ?? 0}`,
+                  `Pendientes ${data.correo_recepcion?.pendiente ?? 0}`,
                 ]
           }
         />

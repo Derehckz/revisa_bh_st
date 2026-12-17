@@ -29,6 +29,7 @@ const STATUS_DOT: Record<StageUiStatus, string> = {
   RUNNING: "bg-primary animate-pulse",
   OK: "bg-success",
   ERROR: "bg-danger",
+  PENDING: "bg-warning",
 };
 
 export function PipelineSidebar({ stages, overviewStages, activeStage, suggestedStageNum, onSelect }: Props) {
@@ -63,10 +64,20 @@ export function PipelineSidebar({ stages, overviewStages, activeStage, suggested
               className={cn("h-1.5 w-1.5 shrink-0 rounded-full", STATUS_DOT[uiStatus])}
               aria-hidden
             />
-            <span className="min-w-0 flex-1 truncate">
-              <span className="tabular-nums text-muted-foreground">{s.stage_num}</span>
-              <span className="mx-1 text-border">·</span>
-              {label}
+            <span className="min-w-0 flex-1">
+              <span className="block truncate">
+                <span className="tabular-nums text-muted-foreground">{s.stage_num}</span>
+                <span className="mx-1 text-border">·</span>
+                {label}
+              </span>
+              {uiStatus === "PENDING" && (
+                <span
+                  className="mt-0.5 block truncate text-2xs font-semibold text-warning"
+                  title={ov?.status_detail || "Pendiente"}
+                >
+                  Pendiente
+                </span>
+              )}
             </span>
             {uiStatus === "OK" && (
               <span className="text-2xs font-semibold text-success">OK</span>

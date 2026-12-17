@@ -28,12 +28,15 @@ export function usePeriodExcelDefaults(
     ? "Solicitud.xlsx"
     : excelFiles[0] ?? "Solicitud.xlsx";
   const sheetOptions = options.data?.choices?.solicitud_sheets ?? [];
-  const sheetDefault = String(
-    options.data?.params_schema?.find((f) => f.name === "sheet")?.default ??
-      options.data?.choices?.solicitud_sheet_auto ??
-      sheetOptions[0] ??
-      "Solicitud"
-  );
+  const schemaSheet = String(
+    options.data?.params_schema?.find((f) => f.name === "sheet")?.default ?? ""
+  ).trim();
+  const autoSheet = String(options.data?.choices?.solicitud_sheet_auto ?? "").trim();
+  let sheetDefault = schemaSheet || autoSheet || sheetOptions[0] || "Solicitud";
+  if (sheetOptions.length > 0 && !sheetOptions.includes(sheetDefault)) {
+    sheetDefault =
+      autoSheet && sheetOptions.includes(autoSheet) ? autoSheet : sheetOptions[0];
+  }
   return {
     monthDir: monthDirDefault,
     excelFile: excelDefault,

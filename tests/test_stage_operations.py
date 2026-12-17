@@ -66,6 +66,96 @@ class TestStageOperations(unittest.TestCase):
             self.assertEqual(stage0["ui_status"], "OK")
             self.assertNotEqual(stage1["ui_status"], "OK")
 
+    def test_pasos_quedan_pendientes_si_faltan_boletas(self):
+        import pandas as pd
+
+        with tempfile.TemporaryDirectory() as tmp:
+            month_dir = os.path.join(tmp, "2026", "Diciembre")
+            os.makedirs(month_dir)
+            pd.DataFrame(
+                [
+                    {
+                        "NAME": "Ana",
+                        "Estado_Recepcion": "RECIBIDO",
+                        "archivo_xml": "bhe_1-1.xml",
+                        "Observaciones_XML": "Datos extraídos OK",
+                        "Correo_Recepcion_Enviado": "✅ Enviado (confirmación)",
+                    },
+                    {
+                        "NAME": "Beto",
+                        "Estado_Recepcion": "NO RECIBIDO",
+                        "archivo_xml": "",
+                        "Observaciones_XML": "Archivo XML no encontrado",
+                        "Correo_Recepcion_Enviado": "",
+                    },
+                ]
+            ).to_excel(os.path.join(month_dir, "Solicitud.xlsx"), index=False)
+            with open(os.path.join(month_dir, "bhe_1-1.xml"), "w", encoding="utf-8") as f:
+                f.write("<x/>")
+            with patch.object(stage_operations.config, "RAIZ", tmp):
+                with patch.object(stage_operations, "_plazo_recepcion_abierto", return_value=True):
+                    step2 = stage_operations.ui_status_for_stage(2, 2026, "Diciembre", jobs=[])
+                    step3 = stage_operations.ui_status_for_stage(3, 2026, "Diciembre", jobs=[])
+                    step5 = stage_operations.ui_status_for_stage(5, 2026, "Diciembre", jobs=[])
+                with patch.object(stage_operations, "_plazo_recepcion_abierto", return_value=False):
+                    step3_cerrado = stage_operations.ui_status_for_stage(3, 2026, "Diciembre", jobs=[])
+            self.assertEqual(step2, "PENDING")
+            self.assertEqual(step3, "PENDING")
+            self.assertEqual(step5, "PENDING")
+            self.assertEqual(step3_cerrado, "OK")
+
+    def test_paso5_correos_al_dia_si_faltan_boletas(self):
+        import pandas as pd
+
+        with tempfile.TemporaryDirectory() as tmp:
+            month_dir = os.path.join(tmp, "2026", "Diciembre")
+            os.makedirs(month_dir)
+            pd.DataFrame(
+                [
+                    {
+                        "NAME": "Ana",
+                        "Estado_Recepcion": "RECIBIDO",
+                        "archivo_xml": "bhe_1-1.xml",
+                        "Observaciones_XML": "Datos extraídos OK",
+                        "Correo_Recepcion_Enviado": "✅ Enviado (confirmación)",
+                    },
+                    {
+                        "NAME": "Beto",
+                        "Estado_Recepcion": "NO RECIBIDO",
+                        "archivo_xml": "",
+                        "Observaciones_XML": "Archivo XML no encontrado",
+                        "Correo_Recepcion_Enviado": "✅ Enviado (observación/reenvío)",
+                    },
+                ]
+            ).to_excel(os.path.join(month_dir, "Solicitud.xlsx"), index=False)
+            with open(os.path.join(month_dir, "bhe_1-1.xml"), "w", encoding="utf-8") as f:
+                f.write("<x/>")
+            with patch.object(stage_operations.config, "RAIZ", tmp):
+                with patch.object(stage_operations, "_plazo_recepcion_abierto", return_value=True):
+                    status, detail = stage_operations.ui_status_detail_for_stage(
+                        5, 2026, "Diciembre", jobs=[]
+                    )
+            self.assertEqual(status, "PENDING")
+            self.assertEqual(detail, "Correos al día. Faltan 1 boleta(s).")
+
+    def test_plazo_recordatorio_antes_de_la_hora(self):
+        with patch(
+            "period_mail_config.get_deadlines",
+            return_value={
+                "fecha_limite_recordatorio": "18 Diciembre 2099",
+                "horario_recordatorio": "09:00",
+            },
+        ):
+            self.assertFalse(stage_operations._plazo_recordatorio_cumplido(2099, "Diciembre"))
+        with patch(
+            "period_mail_config.get_deadlines",
+            return_value={
+                "fecha_limite_recordatorio": "1 Enero 2000",
+                "horario_recordatorio": "09:00",
+            },
+        ):
+            self.assertTrue(stage_operations._plazo_recordatorio_cumplido(2000, "Enero"))
+
     def test_period_overview_structure(self):
         with tempfile.TemporaryDirectory() as tmp:
             os.makedirs(os.path.join(tmp, "2026", "Mayo"), exist_ok=True)

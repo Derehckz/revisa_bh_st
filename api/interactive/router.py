@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
@@ -62,6 +63,24 @@ def create_interactive_session(
     return meta
 
 
+@router.get("/stages/{stage_num}/latest")
+def latest_interactive_session(
+    stage_num: int,
+    year: int = Query(...),
+    month: str = Query(...),
+    _: None = Depends(security.require_api_key),
+) -> dict:
+    if stage_num not in _INTERACTIVE_STAGES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Etapa {stage_num} no tiene sesión interactiva.",
+        )
+    meta = sessions.latest_session(stage_num, year, month)
+    if not meta:
+        return {"session": None, "events": []}
+    return {"session": meta, "events": sessions.load_events(str(meta["id"]))}
+
+
 @router.get("/sessions/{session_id}")
 def get_interactive_session(
     session_id: str,
@@ -95,7 +114,21 @@ async def session_stream(
     try:
         session = sessions.get_live_session(session_id)
     except KeyError:
-        await websocket.close(code=4404)
+        # Cerrar antes de accept() hace que el navegador vea 403 y reintente sin parar.
+        message = "La sesión se cortó al reiniciar el servidor. Vuelve a ejecutar el paso."
+        sessions.fail_orphan_session(session_id, message)
+        await websocket.accept()
+        await websocket.send_json(
+            {
+                "v": 1,
+                "session_id": session_id,
+                "seq": int(last_seq) + 1,
+                "ts": datetime.now(UTC).isoformat(),
+                "type": "session.failed",
+                "payload": {"message": message},
+            }
+        )
+        await websocket.close()
         return
 
     await websocket.accept()

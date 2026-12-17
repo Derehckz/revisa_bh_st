@@ -58,6 +58,17 @@ def get_period_summary(session, year: int, month: str) -> dict:
     emails_error = session.execute(
         select(func.count(EnvioEmail.id)).where(EnvioEmail.periodo_id == periodo.id, EnvioEmail.estado == "ERROR")
     ).scalar_one()
+    try:
+        import stage_operations
+
+        avance = stage_operations.excel_avance(year, month, row_limit=0)
+        if avance.get("solicitud_exists") and not avance.get("read_error"):
+            recepcion = avance.get("recepcion") or {}
+            recibidos = int(recepcion.get("recibido") or 0) + int(recepcion.get("recibido_con_error") or 0)
+            no_recibidos = int(recepcion.get("no_recibido") or 0)
+            con_error = int(recepcion.get("recibido_con_error") or 0)
+    except Exception:
+        pass
     data_freshness: dict | None
     try:
         import sync_status as sync_status_module

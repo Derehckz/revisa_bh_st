@@ -123,6 +123,74 @@ def _public_meta(session: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _normalize_event(raw: dict[str, Any], seq: int) -> dict[str, Any]:
+    """El JSONL guarda log/tabla en la raíz; la UI espera esos campos en payload."""
+    payload = raw.get("payload") if isinstance(raw.get("payload"), dict) else {}
+    merged = dict(payload)
+    for key, value in raw.items():
+        if key in {"type", "ts", "seq", "v", "session_id", "payload"}:
+            continue
+        merged.setdefault(key, value)
+    return {
+        "v": raw.get("v", 1),
+        "session_id": raw.get("session_id") or "",
+        "seq": int(raw.get("seq") or seq),
+        "ts": raw.get("ts"),
+        "type": raw.get("type"),
+        "payload": merged,
+    }
+
+
+def load_events(session_id: str) -> list[dict[str, Any]]:
+    path = os.path.join(sessions_dir(), session_id, "events.jsonl")
+    if not os.path.isfile(path):
+        return []
+    events: list[dict[str, Any]] = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                raw = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(raw, dict):
+                events.append(_normalize_event(raw, len(events) + 1))
+    return events[-500:]
+
+
+def latest_session(stage_num: int, year: int | str, month: str) -> dict[str, Any] | None:
+    """Última sesión guardada del paso para ese período."""
+    root = sessions_dir()
+    best: dict[str, Any] | None = None
+    best_key = ""
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return None
+    for name in names:
+        meta_path = os.path.join(root, name, "meta.json")
+        if not os.path.isfile(meta_path):
+            continue
+        try:
+            with open(meta_path, encoding="utf-8") as f:
+                meta = json.load(f)
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(meta, dict):
+            continue
+        if int(meta.get("stage_num", -1)) != int(stage_num):
+            continue
+        if str(meta.get("year")) != str(year) or str(meta.get("month")) != str(month):
+            continue
+        key = str(meta.get("finished_at") or meta.get("created_at") or "")
+        if best is None or key >= best_key:
+            best = meta
+            best_key = key
+    return best
+
+
 def get_session(session_id: str) -> dict[str, Any] | None:
     with _LOCK:
         s = _SESSIONS.get(session_id)
@@ -141,6 +209,21 @@ def get_live_session(session_id: str) -> dict[str, Any]:
     if not s:
         raise KeyError(session_id)
     return s
+
+
+def fail_orphan_session(session_id: str, message: str) -> None:
+    """Marca en disco una sesión cuyo proceso ya no existe (p. ej. tras reiniciar la API)."""
+    meta = get_session(session_id)
+    if not meta or meta.get("status") in ("completed", "cancelled", "failed"):
+        return
+    meta["status"] = "failed"
+    meta["finished_at"] = datetime.now(UTC).isoformat()
+    meta["result"] = {"ok": False, "error": message}
+    path = _meta_path(session_id)
+    if not os.path.isfile(path):
+        return
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(meta, f, ensure_ascii=False, indent=2)
 
 
 def get_session_bus(session_id: str) -> Any:

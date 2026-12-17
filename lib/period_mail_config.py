@@ -94,7 +94,7 @@ def get_deadlines(year: int | str, month: str) -> dict[str, str]:
         for k in _DEADLINE_KEYS:
             val = saved.get(k)
             if val is not None and str(val).strip():
-                out[k] = str(val).strip()
+                out[k] = " ".join(str(val).split())
         out["source"] = "period"
         return out
     base["source"] = "suggested"
@@ -108,7 +108,7 @@ def save_deadlines(year: int | str, month: str, values: dict[str, Any]) -> dict[
         raw = values.get(k)
         if raw is None:
             continue
-        text = str(raw).strip()
+        text = " ".join(str(raw).split())
         if text:
             cleaned[k] = text
     if not cleaned:

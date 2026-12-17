@@ -62,6 +62,47 @@ def test_build_stage_command_step1_year_month_only():
     assert cmd[-1] == "--yes"
 
 
+def test_send_defaults_are_preview():
+    for stage_num in (1, 5, 7):
+        send = next(f for f in stage_commands.params_schema_for_stage(stage_num) if f["name"] == "send")
+        assert send["default"] is False
+
+
+def test_stage0_blocks_regeneration_after_send(tmp_path, monkeypatch):
+    import pandas as pd
+    import config
+
+    month_dir = tmp_path / "2026" / "Diciembre"
+    month_dir.mkdir(parents=True)
+    pd.DataFrame([{"NAME": "Ana", "Correo Enviado": "✅ Enviado (original)"}]).to_excel(
+        month_dir / "Solicitud.xlsx", index=False
+    )
+    monkeypatch.setattr(config, "RAIZ", str(tmp_path))
+    try:
+        stage_commands.validate_stage_params(
+            0,
+            {
+                "year": 2026,
+                "month": "Diciembre",
+                "maestro_file": "MAESTRO.xlsx",
+                "bd_file": "BD.xlsx",
+            },
+        )
+        raise AssertionError("expected ValueError")
+    except ValueError as exc:
+        assert "correos enviados" in str(exc).lower()
+    stage_commands.validate_stage_params(
+        0,
+        {
+            "year": 2026,
+            "month": "Diciembre",
+            "maestro_file": "MAESTRO.xlsx",
+            "bd_file": "BD.xlsx",
+            "confirm_overwrite_sent": True,
+        },
+    )
+
+
 def test_validate_stage2_requires_dates():
     try:
         stage_commands.validate_stage_params(2, {"year": 2026, "month": "Mayo"})

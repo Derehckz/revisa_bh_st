@@ -14,7 +14,12 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/shared/ui/card";
 import { Select } from "@/shared/ui/select";
 import { useToast } from "@/shared/ui/toast";
 import type { UseQueryResult } from "@tanstack/react-query";
-import { isSessionRunning, useInteractiveSession, type InteractiveEvent } from "./use-interactive-session";
+import {
+  isSessionRunning,
+  useInteractiveSession,
+  useRestoreLastSession,
+  type InteractiveEvent,
+} from "./use-interactive-session";
 import { usePeriodOperationGuard } from "../period-operation-context";
 import { MailReviewPrompt } from "./mail-review-prompt";
 import { ActiveSessionCard, SessionDoneCard } from "./session-recovery-cards";
@@ -34,7 +39,7 @@ function parseStage0Stats(events: InteractiveEvent[]): {
 } | null {
   const table = [...events].reverse().find((e) => {
     if (e.type !== "table") return false;
-    return /estad/i.test(String(e.payload.title ?? ""));
+    return /estad/i.test(String(e.payload?.title ?? ""));
   });
   if (!table) return null;
   const rows = (table.payload.rows as Array<[string, string | number]> | undefined) ?? [];
@@ -120,11 +125,7 @@ function initialParams(schema: StageParamField[], stageNum: number): Record<stri
   const out: Record<string, unknown> = {};
   for (const f of schema) {
     if (f.type === "boolean") {
-      if (f.name === "send" && EMAIL_SEND_STAGES.has(stageNum)) {
-        out[f.name] = true;
-      } else {
-        out[f.name] = Boolean(f.default);
-      }
+      out[f.name] = Boolean(f.default);
     } else if (f.default != null && f.default !== "") {
       out[f.name] = f.default;
     }
@@ -161,7 +162,8 @@ export function BridgedInteractivePanel({
   const [openingReport, setOpeningReport] = useState(false);
   const [includeOk, setIncludeOk] = useState(true);
   const [includeError, setIncludeError] = useState(true);
-  const [includeRecordatorio, setIncludeRecordatorio] = useState(true);
+  const [includeRecordatorio, setIncludeRecordatorio] = useState(false);
+  const [overwriteConfirm, setOverwriteConfirm] = useState(false);
   const [includeBoletaIncorrecta, setIncludeBoletaIncorrecta] = useState(true);
   const { push } = useToast();
 
@@ -174,11 +176,19 @@ export function BridgedInteractivePanel({
     error,
     activeSessionId,
     startSession,
+    restoreLastSession,
     attachToSession,
     cancelSessionById,
     respond,
     cancelSession,
   } = useInteractiveSession(baseUrl, apiKey);
+  useRestoreLastSession(
+    restoreLastSession,
+    stageNum,
+    selectedPeriod.year,
+    selectedPeriod.month_name,
+    session
+  );
 
   useEffect(() => {
     setParams(initialParams(options.data?.params_schema ?? [], stageNum));
@@ -187,9 +197,16 @@ export function BridgedInteractivePanel({
     setOutlookOverride(false);
     setIncludeOk(true);
     setIncludeError(true);
-    setIncludeRecordatorio(true);
+    setIncludeRecordatorio(Boolean(options.data?.choices?.recordatorio_disponible));
     setIncludeBoletaIncorrecta(true);
-  }, [stageNum, options.data?.params_schema, selectedPeriod.year, selectedPeriod.month_name]);
+    setOverwriteConfirm(false);
+  }, [
+    stageNum,
+    options.data?.params_schema,
+    options.data?.choices?.recordatorio_disponible,
+    selectedPeriod.year,
+    selectedPeriod.month_name,
+  ]);
 
   const recepcionPreview = options.data?.choices?.recepcion_preview;
   const forceResend = Boolean(params.force_resend);
@@ -233,7 +250,9 @@ export function BridgedInteractivePanel({
   const done = session?.status === "completed" || Boolean(summary);
   const running = isSessionRunning(session?.status);
   const wantsSend = EMAIL_SEND_STAGES.has(stageNum) && Boolean(params.send);
-  const sessionSend = Boolean(session) ? sessionSendEnabled : wantsSend;
+  const sessionSend = running
+    ? sessionSendEnabled
+    : Boolean(session?.params?.send) || sessionSendEnabled;
   const stage5Cta = useMemo(() => {
     if (stageNum !== 5) return STAGE_PRIMARY_CTA[stageNum] ?? `Ejecutar: ${stageTitle}`;
     const parts: string[] = [];
@@ -242,10 +261,16 @@ export function BridgedInteractivePanel({
     if (includeRecordatorio) parts.push("recordatorios");
     if (includeBoletaIncorrecta) parts.push("boletas incorrectas");
     if (!parts.length) return "Selecciona al menos un grupo";
-    if (parts.length === 4) return "Enviar todos los correos de recepción";
-    return `Enviar ${parts.join(" + ")}`;
-  }, [stageNum, stageTitle, includeOk, includeError, includeRecordatorio, includeBoletaIncorrecta]);
-  const primaryCta = stageNum === 5 ? stage5Cta : STAGE_PRIMARY_CTA[stageNum] ?? `Ejecutar: ${stageTitle}`;
+    const action = wantsSend ? "Enviar" : "Vista previa de";
+    if (parts.length === 4) return wantsSend ? "Enviar todos los correos de recepción" : "Vista previa de todos los correos de recepción";
+    return `${action} ${parts.join(" + ")}`;
+  }, [stageNum, stageTitle, includeOk, includeError, includeRecordatorio, includeBoletaIncorrecta, wantsSend]);
+  const primaryCta =
+    stageNum === 5
+      ? stage5Cta
+      : EMAIL_SEND_STAGES.has(stageNum) && !wantsSend
+        ? `Vista previa: ${stageTitle}`
+        : STAGE_PRIMARY_CTA[stageNum] ?? `Ejecutar: ${stageTitle}`;
   const outlookHealth = OUTLOOK_STAGES.has(stageNum) ? options.data?.outlook_health ?? null : null;
   const outlookBlocks = outlookBlocksStart(outlookHealth, outlookOverride);
   const canOpenReport =
@@ -301,6 +326,12 @@ export function BridgedInteractivePanel({
       setLocalError("Selecciona archivo maestro y BD docentes.");
       return;
     }
+    if (stageNum === 0 && options.data?.choices?.solicitud_con_envios && !overwriteConfirm) {
+      setLocalError(
+        "Ya hay correos enviados. Regenerar la solicitud borra las marcas de envío. Confirma solo si es necesario."
+      );
+      return;
+    }
     if (stageNum === 8) {
       const mapVal = String(params.map_csv ?? "").trim();
       if (!mapVal) {
@@ -339,6 +370,7 @@ export function BridgedInteractivePanel({
       if (stageNum === 0) {
         body.maestro_file = maestroFile;
         body.bd_file = bdFile;
+        if (overwriteConfirm) body.confirm_overwrite_sent = true;
       }
       const sheetField = schema.find((f) => f.name === "sheet");
       if (sheetField && !body.sheet) {
@@ -387,7 +419,7 @@ export function BridgedInteractivePanel({
       return (
         <label key={field.name} className="block text-sm space-y-1">
           <span>{field.label}</span>
-          <Select value={maestroFile ?? ""} onChange={(e) => setMaestroFile(e.target.value)} disabled={Boolean(session) || disabled}>
+          <Select value={maestroFile ?? ""} onChange={(e) => setMaestroFile(e.target.value)} disabled={running || disabled}>
             <option value="">—</option>
             {files.map((f) => (
               <option key={f} value={f}>
@@ -403,7 +435,7 @@ export function BridgedInteractivePanel({
       return (
         <label key={field.name} className="block text-sm space-y-1">
           <span>{field.label}</span>
-          <Select value={bdFile ?? ""} onChange={(e) => setBdFile(e.target.value)} disabled={Boolean(session) || disabled}>
+          <Select value={bdFile ?? ""} onChange={(e) => setBdFile(e.target.value)} disabled={running || disabled}>
             <option value="">—</option>
             {files.map((f) => (
               <option key={f} value={f}>
@@ -422,7 +454,7 @@ export function BridgedInteractivePanel({
           <Select
             value={val}
             onChange={(e) => setField("sheet", e.target.value)}
-            disabled={Boolean(session) || disabled}
+            disabled={running || disabled}
           >
             {sheetOptions.map((o) => (
               <option key={o.value} value={o.value}>
@@ -441,7 +473,7 @@ export function BridgedInteractivePanel({
           <Select
             value={String(params[field.name] ?? field.default ?? "")}
             onChange={(e) => setField(field.name, e.target.value)}
-            disabled={Boolean(session) || disabled}
+            disabled={running || disabled}
           >
             {opts.length === 0 ? <option value="">—</option> : null}
             {opts.map((o) => (
@@ -463,7 +495,7 @@ export function BridgedInteractivePanel({
             type="checkbox"
             checked={Boolean(params[field.name])}
             onChange={(e) => setField(field.name, e.target.checked)}
-            disabled={Boolean(session) || disabled}
+            disabled={running || disabled}
           />
           <span>
             {field.label}
@@ -482,7 +514,7 @@ export function BridgedInteractivePanel({
           className="w-full rounded border border-input bg-background px-2 py-1 text-sm"
           value={String(params[field.name] ?? "")}
           onChange={(e) => setField(field.name, e.target.value)}
-          disabled={Boolean(session) || disabled}
+          disabled={running || disabled}
           placeholder={field.help}
         />
       </label>
@@ -517,11 +549,34 @@ export function BridgedInteractivePanel({
               {selectedPeriod.month_name} {selectedPeriod.year}
             </strong>
           </p>
+          {(options.data?.warnings ?? []).map((warning) => (
+            <p
+              key={warning.code}
+              className="rounded-md border border-warning/30 bg-warning/10 p-3 text-sm text-foreground"
+            >
+              {warning.message}
+            </p>
+          ))}
           {stageNum === 0 && (
             <ArrastrePreviewCard
               preview={options.data?.arrastre_preview}
               loading={options.isFetching}
             />
+          )}
+          {stageNum === 0 && options.data?.choices?.solicitud_con_envios && (
+            <label className="flex items-start gap-2 rounded-md border border-danger/30 bg-danger/10 p-3 text-sm text-danger">
+              <input
+                type="checkbox"
+                className="mt-0.5 rounded border-border"
+                checked={overwriteConfirm}
+                onChange={(e) => setOverwriteConfirm(e.target.checked)}
+                disabled={running || disabled}
+              />
+              <span>
+                Ya hay correos enviados este mes. Regenerar borra las marcas de envío.
+                Confirmo que quiero regenerar la solicitud.
+              </span>
+            </label>
           )}
           {stageNum === 5 && (
             <Stage5AudiencePicker
@@ -537,7 +592,7 @@ export function BridgedInteractivePanel({
               pendingCounts={previewCounts}
               rows={previewRows}
               forceResend={forceResend}
-              disabled={Boolean(session) || Boolean(disabled)}
+              disabled={running || Boolean(disabled)}
               previewError={recepcionPreview?.error}
             />
           )}
@@ -548,7 +603,7 @@ export function BridgedInteractivePanel({
                 type="checkbox"
                 checked={sendConfirm}
                 onChange={(e) => setSendConfirm(e.target.checked)}
-                disabled={Boolean(session) || disabled}
+                disabled={running || disabled}
               />
               Confirmo envío real a docentes (producción / Outlook)
             </label>
@@ -567,7 +622,10 @@ export function BridgedInteractivePanel({
                 starting ||
                 outlookBlocks ||
                 (wantsSend && !sendConfirm) ||
-                (stageNum === 5 && !hasAudienceSelection)
+                (stageNum === 5 && !hasAudienceSelection) ||
+                (stageNum === 0 &&
+                  Boolean(options.data?.choices?.solicitud_con_envios) &&
+                  !overwriteConfirm)
               }
               onClick={() => void handleStart()}
             >
@@ -622,8 +680,21 @@ export function BridgedInteractivePanel({
                       : ". Ya puedes enviar el paso 1."
                   }`
                 : "Ya puedes enviar las solicitudes (paso 1)."
-              : stageNum === 5 && noRecibidos > 0
-                ? `Confirmaciones/observaciones listas. Quedan ${noRecibidos} NO RECIBIDO: envía recordatorios desde el paso 1.`
+              : stageNum === 5
+                ? (() => {
+                    const stats = (summary?.payload as {
+                      stats?: { sent?: number; sent_ok?: number; sent_problema?: number };
+                    } | undefined)?.stats;
+                    const sent = stats?.sent ?? 0;
+                    const sentOk = stats?.sent_ok ?? 0;
+                    const sentProblema = stats?.sent_problema ?? 0;
+                    const pendientes = recepcionPreview?.counts?.ok_pending ?? 0;
+                    return `Se enviaron ${sent} correo(s): ${sentOk} confirmación(es) y ${sentProblema} observación(es). Quedan ${pendientes} confirmación(es) pendientes.${
+                      noRecibidos > 0
+                        ? ` Hay ${noRecibidos} NO RECIBIDO; los recordatorios se envían cuando corresponda.`
+                        : ""
+                    }`;
+                  })()
                 : stageNum === 6
                   ? "Se actualizó la hoja «Resumen Boletas» en Solicitud.xlsx. Ábrela aquí o continúa al siguiente paso."
                   : "Revisa el detalle si hace falta."
@@ -724,8 +795,8 @@ export function BridgedInteractivePanel({
           {logs.length === 0 && <p className="text-muted-foreground">Sin eventos aún.</p>}
           {logs.map((e) => {
             if (e.type === "table") {
-              const title = String(e.payload.title ?? "Tabla");
-              const rows = (e.payload.rows as Array<[string, string | number]> | undefined) ?? [];
+              const title = String(e.payload?.title ?? "Tabla");
+              const rows = (e.payload?.rows as Array<[string, string | number]> | undefined) ?? [];
               return (
                 <div key={e.seq} className="space-y-0.5 py-1">
                   <p className="font-medium text-foreground">{title}</p>
@@ -741,14 +812,14 @@ export function BridgedInteractivePanel({
               <div
                 key={e.seq}
                 className={
-                  (e.payload.level as string) === "error"
+                  (e.payload?.level as string) === "error"
                     ? "text-danger"
-                    : (e.payload.level as string) === "success"
+                    : (e.payload?.level as string) === "success"
                       ? "text-green-600"
                       : ""
                 }
               >
-                {String(e.payload.message ?? "")}
+                {String(e.payload?.message ?? "")}
               </div>
             );
           })}

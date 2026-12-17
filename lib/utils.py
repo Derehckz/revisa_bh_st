@@ -131,6 +131,10 @@ class _ContextFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         record.run_id = _RUN_ID
         record.correlation_id = _CORRELATION_ID.get()
+        # La API sigue atendiendo pantallas mientras corre el paso; esas
+        # líneas no pertenecen al log de extracción o de envío.
+        if str(record.name).startswith("boletas.api"):
+            return False
         return True
 
 
@@ -272,6 +276,49 @@ def validar_email(email: Optional[str]) -> bool:
         return False
     patron = r'^[\w\.-]+@[\w\.-]+\.\w+$'
     return bool(re.match(patron, text))
+
+
+_DOMAIN_CACHE: dict[str, bool | None] = {}
+
+
+def normalizar_espacios(value: object) -> str:
+    """Deja un solo espacio entre palabras. '17  Diciembre' → '17 Diciembre'."""
+    return " ".join(str(value or "").split())
+
+
+def redactar_correo(email: object) -> str:
+    """Oculta el correo en logs: deja dominio y largo, sin la casilla."""
+    text = email_from_cell(email)
+    if "@" not in text:
+        return "(sin correo)"
+    local, domain = text.rsplit("@", 1)
+    if not local or not domain:
+        return "(correo)"
+    return f"{local[0]}***@{domain}"
+
+
+def dominio_correo_estado(email: object) -> bool | None:
+    """True si el dominio resuelve, False si no existe, None si el DNS no concluye."""
+    import socket
+
+    text = email_from_cell(email).lower()
+    if not validar_email(text):
+        return False
+    domain = text.rsplit("@", 1)[1].rstrip(".")
+    if domain in _DOMAIN_CACHE:
+        return _DOMAIN_CACHE[domain]
+    try:
+        socket.getaddrinfo(domain, None)
+    except socket.gaierror as exc:
+        # EAI_NONAME / EAI_NODATA: el dominio no existe. Otros errores no bloquean.
+        missing = {getattr(socket, "EAI_NONAME", 8), getattr(socket, "EAI_NODATA", 7)}
+        estado: bool | None = False if exc.errno in missing else None
+    except OSError:
+        estado = None
+    else:
+        estado = True
+    _DOMAIN_CACHE[domain] = estado
+    return estado
 
 
 def find_element_ignore_ns(root: Any, tag_name: str) -> Optional[Any]:

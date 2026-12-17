@@ -149,14 +149,16 @@ class Stage5Service:
             ui.log(f"Columnas faltantes: {missing}", level="error")
             return {"ok": False}
 
-        if "Correo_Recepcion_Enviado" not in df.columns:
-            df["Correo_Recepcion_Enviado"] = ""
+        mail_ops.asegurar_columnas_texto(
+            df,
+            "Correo_Recepcion_Enviado",
+            "Observaciones",
+            "Observacion_Descartes",
+            "Estado_Recepcion",
+            "Recordatorios Enviados",
+        )
         if "numeroBoleta_XML" not in df.columns:
             df["numeroBoleta_XML"] = ""
-        if "Observaciones" not in df.columns:
-            df["Observaciones"] = ""
-        if "Observacion_Descartes" not in df.columns:
-            df["Observacion_Descartes"] = ""
 
         from stages.recepcion_sync import reconcile_correo_recepcion_markers
 

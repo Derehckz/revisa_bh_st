@@ -9,6 +9,7 @@ import pandas as pd
 from db import boleta_repository, file_repository
 from db.key_builder import build_boleta_key
 from db.state_projection import (
+    _norm,
     classify_mail_recepcion_status,
     classify_recepcion_status,
     classify_xml_status,
@@ -42,11 +43,11 @@ def project_solicitud_rows(
             emplid=str(row.get("EMPLID", "")).strip() or None,
             rut_sin_dv=str(row.get("RUT_SIN_DV", "")).strip() or None,
             rut_razon=str(row.get("RUT RAZON", "")).strip() or None,
-            estado_recepcion=str(row.get("Estado_Recepcion", "")).strip() or None,
-            observaciones_recepcion=str(row.get("Observaciones", "")).strip() or None,
-            glosa=str(row.get("GLOSA", "")).strip() or None,
+            estado_recepcion=_norm(row.get("Estado_Recepcion")) or None,
+            observaciones_recepcion=_norm(row.get("Observaciones")) or None,
+            glosa=_norm(row.get("GLOSA")) or None,
             monto_bruto=row.get("CUS_TOT_HON", None),
-            archivo_xml=str(row.get("archivo_xml", "")).strip() or None,
+            archivo_xml=_norm(row.get("archivo_xml")) or None,
             recepcion_status=recepcion_status,
             xml_status=xml_status,
             mail_recepcion_status=mail_recepcion_status,
@@ -60,6 +61,17 @@ def project_solicitud_rows(
         else:
             failed += 1
     return {"projected": projected, "failed": failed}
+
+
+def project_solicitud_file(path: str, *, year: int, month_name: str) -> dict[str, int]:
+    """Proyecta el Solicitud.xlsx vivo a la base, para que Avance no quede atrás."""
+    import config
+
+    month_num = config.MESES_ES.index(month_name) + 1 if month_name in config.MESES_ES else 0
+    if month_num < 1 or not path:
+        return {"projected": 0, "failed": 0}
+    df = pd.read_excel(path, sheet_name=0, engine="openpyxl")
+    return project_dataframe(year=year, month_num=month_num, month_name=month_name, df=df)
 
 
 def project_dataframe(

@@ -96,6 +96,24 @@ class TestRecommendNextAction(unittest.TestCase):
         self.assertEqual(rec["stage_num"], 1)
         self.assertTrue(rec.get("params", {}).get("reminders_only"))
 
+    def test_correo_recepcion_pendiente_antes_de_esperar_boletas(self):
+        stages = [
+            _stage(0, "OK"),
+            _stage(1, "OK"),
+            _stage(2, "PENDING"),
+            _stage(3, "PENDING"),
+            _stage(4, "PENDING"),
+            _stage(5, "PENDING"),
+        ]
+        stages[2]["status_detail"] = "Faltan 37 boleta(s). El plazo de recepción sigue abierto."
+        stages[5]["status_detail"] = "Faltan 26 correo(s) de recepción."
+        rec = stage_operations.recommend_next_action(
+            stages,
+            kpis={"solicitud_exists": True, "no_recibidos": 37, "total_rows": 64},
+        )
+        self.assertEqual(rec["kind"], "run")
+        self.assertEqual(rec["stage_num"], 5)
+
     def test_inbound_ready_beats_reminders(self):
         stages = [
             _stage(0, "OK"),
@@ -111,6 +129,64 @@ class TestRecommendNextAction(unittest.TestCase):
         )
         self.assertEqual(rec["kind"], "run")
         self.assertEqual(rec["stage_num"], 4)
+
+    def test_espera_mientras_faltan_boletas_y_plazo_abierto(self):
+        stages = [
+            _stage(0, "OK"),
+            _stage(1, "OK"),
+            _stage(2, "PENDING"),
+            _stage(3, "PENDING"),
+            _stage(4, "PENDING"),
+            _stage(5, "PENDING"),
+            _stage(6, "READY"),
+        ]
+        for sn in (2, 3, 4):
+            stages[sn]["status_detail"] = "Faltan 35 boleta(s). El plazo de recepción sigue abierto."
+        stages[5]["status_detail"] = "Correos al día. Faltan 35 boleta(s)."
+        rec = stage_operations.recommend_next_action(
+            stages,
+            kpis={
+                "solicitud_exists": True,
+                "no_recibidos": 35,
+                "total_rows": 64,
+                "faltan_boletas": 35,
+                "plazo_recepcion_abierto": True,
+                "correo_recepcion_pendiente": 0,
+                "plazo_recordatorio_cumplido": False,
+                "recordatorios_pendientes": 0,
+            },
+        )
+        self.assertEqual(rec["kind"], "wait")
+        self.assertEqual(rec["title"], "Esperar boletas")
+        self.assertNotIn("Siguiente", rec["title"])
+
+    def test_recordatorio_despues_del_plazo_si_falta_aviso(self):
+        stages = [
+            _stage(0, "OK"),
+            _stage(1, "OK"),
+            _stage(2, "PENDING"),
+            _stage(3, "PENDING"),
+            _stage(4, "PENDING"),
+            _stage(5, "PENDING"),
+            _stage(6, "READY"),
+        ]
+        stages[2]["status_detail"] = "Faltan 2 boleta(s). El plazo de recepción sigue abierto."
+        stages[5]["status_detail"] = "Correos al día. Faltan 2 boleta(s)."
+        rec = stage_operations.recommend_next_action(
+            stages,
+            kpis={
+                "solicitud_exists": True,
+                "no_recibidos": 2,
+                "total_rows": 10,
+                "faltan_boletas": 2,
+                "plazo_recepcion_abierto": True,
+                "correo_recepcion_pendiente": 0,
+                "plazo_recordatorio_cumplido": True,
+                "recordatorios_pendientes": 2,
+            },
+        )
+        self.assertEqual(rec["kind"], "reminders")
+        self.assertEqual(rec["stage_num"], 1)
 
     def test_step2_waiting_copy_when_no_xml(self):
         stages = [

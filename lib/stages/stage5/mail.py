@@ -4,6 +4,8 @@ from __future__ import annotations
 import time
 from typing import Any, Literal
 
+import pandas as pd
+
 import email_templates as templates
 import mail_ledger
 import utils
@@ -67,9 +69,57 @@ def correo_recepcion_cubierto(fila) -> bool:
     return sent == needed
 
 
-def format_entero(valor) -> str:
-    import pandas as pd
+def _anotar_recordatorio_si_corresponde(df: pd.DataFrame, idx, fila) -> None:
+    """El aviso a quien aún no mandó boleta también cuenta como recordatorio."""
+    if clasificar_reenvio_tipo(fila) != "recordatorio":
+        return
+    import reminder_policy
 
+    if "Recordatorios Enviados" not in df.columns:
+        df["Recordatorios Enviados"] = 0
+    previo = reminder_policy.parse_recordatorio_count(df.at[idx, "Recordatorios Enviados"])
+    df.at[idx, "Recordatorios Enviados"] = previo + 1
+
+
+def asegurar_columnas_texto(df: pd.DataFrame, *columnas: str) -> pd.DataFrame:
+    """Una columna vacía se lee como float64 y rechaza marcas de texto."""
+    for col in columnas:
+        if col not in df.columns:
+            df[col] = ""
+            continue
+        valores = []
+        for value in df[col].tolist():
+            if value is None or (isinstance(value, float) and pd.isna(value)):
+                valores.append("")
+                continue
+            try:
+                if pd.isna(value):
+                    valores.append("")
+                    continue
+            except (TypeError, ValueError):
+                pass
+            text = str(value).strip()
+            valores.append("" if text.lower() in {"nan", "none", "nat"} else text)
+        df[col] = valores
+    return df
+
+
+def _celda_texto(valor: object) -> str:
+    """Excel vacío llega como NaN; eso no es un texto de descarte."""
+    if valor is None:
+        return ""
+    try:
+        if pd.isna(valor):
+            return ""
+    except (TypeError, ValueError):
+        pass
+    text = str(valor).strip()
+    if text.lower() in {"nan", "none", "nat"}:
+        return ""
+    return text
+
+
+def format_entero(valor) -> str:
     if pd.isna(valor):
         return "N/A"
     try:
@@ -104,7 +154,7 @@ def clasificar_reenvio_tipo(fila) -> ReenvioTipo | None:
     """Subtipo de audiencia reenvio: sin boleta vs boleta descartada."""
     if clasificar_audiencia_recepcion(fila) != "reenvio":
         return None
-    descartes = str(fila.get("Observacion_Descartes", "") or "").strip()
+    descartes = _celda_texto(fila.get("Observacion_Descartes", ""))
     if descartes:
         return "boleta_incorrecta"
     return "recordatorio"
@@ -174,11 +224,22 @@ def problema_desde_fila(fila) -> tuple[str, str]:
         observacion_principal_docente,
     )
 
-    obs = str(fila.get("Observaciones", "") or "").strip()
-    descartes = str(fila.get("Observacion_Descartes", "") or "").strip()
-    estado = str(fila.get("Estado_Recepcion", "") or "").strip().upper()
+    obs = _celda_texto(fila.get("Observaciones", ""))
+    descartes = _celda_texto(fila.get("Observacion_Descartes", ""))
+    estado = _celda_texto(fila.get("Estado_Recepcion", "")).upper()
     numero_boleta = format_entero(fila.get("numeroBoleta_XML", "N/A"))
     boleta_label = f"la boleta n° {numero_boleta}" if numero_boleta not in {"", "N/A"} else "la boleta"
+    obs_l = obs.lower()
+    if (
+        estado == "NO RECIBIDO"
+        and not descartes
+        and (not obs or obs_l.startswith("aún no recibimos") or obs_l.startswith("aun no recibimos"))
+    ):
+        return (
+            "Aún no recibimos su boleta. Este correo es un recordatorio para enviarla "
+            "según la solicitud original.",
+            "",
+        )
 
     # Si el detalle aún es técnico (corridas viejas), traducirlo.
     if descartes and (
@@ -357,6 +418,9 @@ def procesar_correos(
         "skipped": 0,
         "previewed": 0,
     }
+    asegurar_columnas_texto(df, "Correo_Recepcion_Enviado")
+    if "Recordatorios Enviados" not in df.columns:
+        df["Recordatorios Enviados"] = 0
     total = len(df_filtrado)
 
     for pos, (idx, fila) in enumerate(df_filtrado.iterrows(), start=1):
@@ -502,6 +566,10 @@ def procesar_correos(
                 item_key,
                 {"boleta": numero_boleta, "to": correo, "kind": kind},
             )
+        marca_envio = (
+            "✅ Enviado (confirmación)" if kind == "ok" else "✅ Enviado (observación/reenvío)"
+        )
+        enviado = False
         try:
             if not bh_outlook_mail.send_html_mail_with_backoff(
                 outlook,
@@ -515,12 +583,14 @@ def procesar_correos(
                 log_context=f"script5 kind={kind} boleta={numero_boleta}",
             ):
                 raise RuntimeError("No se pudo enviar tras reintentos COM")
+            enviado = True
             mail_ledger.mark_outbox_sent(ob_id)
+            mail_ledger.mark_sent(STAGE_ID, item_key, details=f"kind={kind};boleta={numero_boleta}")
+            df.at[idx, "Correo_Recepcion_Enviado"] = marca_envio
+            _anotar_recordatorio_si_corresponde(df, idx, fila)
             if kind == "ok":
-                df.at[idx, "Correo_Recepcion_Enviado"] = "✅ Enviado (confirmación)"
                 stats["sent_ok"] += 1
             else:
-                df.at[idx, "Correo_Recepcion_Enviado"] = "✅ Enviado (observación/reenvío)"
                 stats["sent_problema"] += 1
             email_repository.save_email_event(
                 tipo_envio="recepcion_ok" if kind == "ok" else "recepcion_problema",
@@ -530,7 +600,6 @@ def procesar_correos(
                 estado="ENVIADO",
                 periodo_label=f"{mes}-{año}",
             )
-            mail_ledger.mark_sent(STAGE_ID, item_key, details=f"kind={kind};boleta={numero_boleta}")
             ui.log(
                 f"Correo enviado a {correo} (boleta {numero_boleta}) [{kind}]",
                 level="success",
@@ -538,8 +607,30 @@ def procesar_correos(
             stats["sent"] += 1
             time.sleep(1)
         except Exception as e:
+            if enviado:
+                try:
+                    df.at[idx, "Correo_Recepcion_Enviado"] = marca_envio
+                    _anotar_recordatorio_si_corresponde(df, idx, fila)
+                except Exception:
+                    ui.log(
+                        f"El correo de la boleta {numero_boleta} salió, pero no se pudo anotar en el Excel.",
+                        level="warning",
+                    )
+                stats["sent"] += 1
+                if kind == "ok":
+                    stats["sent_ok"] += 1
+                else:
+                    stats["sent_problema"] += 1
+                ui.log(
+                    f"Correo enviado a {correo} (boleta {numero_boleta}) [{kind}]",
+                    level="success",
+                )
+                continue
             mail_ledger.mark_outbox_failed(ob_id, str(e))
-            df.at[idx, "Correo_Recepcion_Enviado"] = f"❌ Error: {e}"
+            try:
+                df.at[idx, "Correo_Recepcion_Enviado"] = f"❌ Error: {e}"
+            except Exception:
+                ui.log(f"No se pudo anotar el error de envío de la boleta {numero_boleta}.", level="warning")
             email_repository.save_email_event(
                 tipo_envio="recepcion_ok" if kind == "ok" else "recepcion_problema",
                 to_email=correo,

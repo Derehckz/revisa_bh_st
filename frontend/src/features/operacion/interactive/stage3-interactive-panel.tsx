@@ -4,7 +4,7 @@ import type { Period, Step0OptionsResponse } from "@/shared/api/types";
 import { Button } from "@/shared/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/shared/ui/card";
 import type { UseQueryResult } from "@tanstack/react-query";
-import { isSessionRunning, useInteractiveSession } from "./use-interactive-session";
+import { isSessionRunning, useInteractiveSession, useRestoreLastSession } from "./use-interactive-session";
 import { usePeriodOperationGuard } from "../period-operation-context";
 import {
   InteractivePeriodExcelFields,
@@ -45,11 +45,19 @@ export function Stage3InteractivePanel({
     error,
     activeSessionId,
     startSession,
+    restoreLastSession,
     attachToSession,
     cancelSessionById,
     respond,
     cancelSession,
   } = useInteractiveSession(baseUrl, apiKey);
+  useRestoreLastSession(
+    restoreLastSession,
+    3,
+    selectedPeriod.year,
+    selectedPeriod.month_name,
+    session
+  );
   const [periodExcel, setPeriodExcel] = useState(excelDefaults);
   useSyncPeriodExcelDefaults(excelDefaults, setPeriodExcel);
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -151,14 +159,14 @@ export function Stage3InteractivePanel({
                 options={options}
                 values={periodExcel}
                 onChange={setPeriodExcel}
-                disabled={Boolean(session) || disabled}
+                disabled={running || disabled}
               />
               <label className="flex items-center gap-2 text-sm">
                 <input
                   type="checkbox"
                   checked={strict}
                   onChange={(e) => setStrict(e.target.checked)}
-                  disabled={Boolean(session) || disabled}
+                  disabled={running || disabled}
                 />
                 Validación estricta de columnas
               </label>
@@ -273,9 +281,9 @@ export function Stage3InteractivePanel({
           {logs.map((e) => (
             <div
               key={e.seq}
-              className={(e.payload.level as string) === "error" ? "text-danger" : undefined}
+              className={(e.payload?.level as string) === "error" ? "text-danger" : undefined}
             >
-              {String(e.payload.message ?? "")}
+              {String(e.payload?.message ?? "")}
             </div>
           ))}
         </div>

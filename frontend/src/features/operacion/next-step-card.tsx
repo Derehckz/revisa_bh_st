@@ -12,6 +12,10 @@ type Props = {
 export function NextStepCard({ recommendation, onGoToStage, onGoToSeguimiento, onGoToAvanzado }: Props) {
   function handleAction() {
     if (recommendation.kind === "wait") {
+      if (recommendation.title === "Esperar boletas" && recommendation.stage_num != null) {
+        onGoToStage(recommendation.stage_num);
+        return;
+      }
       onGoToSeguimiento();
       return;
     }

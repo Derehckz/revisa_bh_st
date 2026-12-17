@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import logging
 import os
+import subprocess
+import sys
 from typing import Any
 
 import config
@@ -39,20 +41,51 @@ def resolve_period_file(year: int | str, month: str, *, name: str = "Solicitud.x
 
 def _start_local(path: str) -> None:
     try:
+        if sys.platform == "darwin":
+            _open_on_mac(path)
+            return
         os.startfile(path)  # type: ignore[attr-defined]
     except AttributeError as e:
         raise RuntimeError(
-            "Abrir local solo está disponible en Windows con la API en este equipo."
+            "Abrir local solo está disponible en Windows o macOS, con la API en este equipo."
         ) from e
-    except OSError as e:
-        logging.warning("os.startfile falló (%s): %s", path, e)
+    except (OSError, subprocess.CalledProcessError) as e:
+        logging.warning("No se pudo abrir %s: %s", path, e)
+        detail = e
+        if isinstance(e, subprocess.CalledProcessError) and e.stderr:
+            detail = str(e.stderr).strip() or e
         raise RuntimeError(
-            f"No se pudo abrir. Ábrelo manualmente: {path}. Detalle: {e}"
+            f"No se pudo abrir. Ábrelo manualmente: {path}. Detalle: {detail}"
         ) from e
+
+
+def _open_on_mac(path: str) -> None:
+    """Finder debe abrir la ruta. `open` desde la API en segundo plano no muestra ventana."""
+    kind = "folder" if os.path.isdir(path) else "file"
+    script = """
+on run argv
+    set targetPath to item 1 of argv
+    set targetItem to POSIX file targetPath
+    if (item 2 of argv) is "folder" then
+        tell application "Finder"
+            activate
+            open targetItem
+        end tell
+    else
+        tell application "Finder" to open targetItem
+    end if
+end run
+"""
+    subprocess.run(
+        ["osascript", "-e", script, path, kind],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
 
 
 def open_local_file(path: str) -> dict[str, Any]:
-    """Abre un archivo con la app asociada (Excel en Windows)."""
+    """Abre un archivo con la app asociada (Excel, Vista Previa, etc.)."""
     abs_path = os.path.abspath(path)
     if not _safe_under_raiz(abs_path):
         raise ValueError("Ruta fuera de la carpeta del proyecto.")
@@ -69,7 +102,7 @@ def open_local_file(path: str) -> dict[str, Any]:
 
 
 def open_local_folder(path: str) -> dict[str, Any]:
-    """Abre una carpeta en el Explorador de Windows."""
+    """Abre una carpeta en el Finder o en el Explorador."""
     abs_path = os.path.abspath(path)
     if not _safe_under_raiz(abs_path):
         raise ValueError("Ruta fuera de la carpeta del proyecto.")

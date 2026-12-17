@@ -67,7 +67,7 @@ export function recommendFromOverview(overview: PeriodOverviewResponse): PeriodR
     };
   }
 
-  const ready = sorted.find((s) => s.ui_status === "READY" && s.enabled_for_api);
+  const ready = sorted.find((s) => (s.ui_status === "READY" || s.ui_status === "PENDING") && s.enabled_for_api);
   const noRecibidos = overview.kpis?.no_recibidos ?? 0;
   const stage3Ok = sorted.some((s) => s.stage_num === 3 && s.ui_status === "OK");
   const inboundReady =
@@ -88,7 +88,7 @@ export function recommendFromOverview(overview: PeriodOverviewResponse): PeriodR
     return {
       kind: "run",
       stage_num: ready.stage_num,
-      title: `Siguiente: paso ${ready.stage_num}`,
+      title: `Paso ${ready.stage_num}`,
       message: ready.description,
       action_label: `Ir a paso ${ready.stage_num}`,
     };

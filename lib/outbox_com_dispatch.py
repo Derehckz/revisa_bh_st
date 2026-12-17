@@ -190,9 +190,12 @@ def _build_script7_item_key(fila, mes: str, año: str, mod7) -> str:
     correo = str(fila.get("MAIL", "")).strip()
     rut = fila.get("ID", "")
     codigo_origen = str(
-        fila.get("LOCATION", fila.get("CODIGO", fila.get("INS", "")))
+        fila.get(
+            "LOCATION",
+            fila.get("CODIGO", fila.get("INS", fila.get("Ubicación", ""))),
+        )
     ).strip()
-    n_boleta = fila.get("Boleta", "")
+    n_boleta = fila.get("Boleta", fila.get("Número Boleta", ""))
     tipo_cuenta = fila.get("FORMA PAGO", "")
     nro_cuenta = mod7.normalizar_nro_cuenta(fila.get("NªCUENTA", ""))
     monto = mod7.normalizar_monto_liquido(fila.get("LÍQUIDO", 0))

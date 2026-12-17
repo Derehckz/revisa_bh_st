@@ -23,7 +23,12 @@ def main(args=None):
     utils.apply_non_interactive_from_args(args)
     ctx = Stage7Context.from_args(args)
     ui = AutoAdapter.from_args(args) if utils.is_non_interactive() else CLIAdapter()
-    return Stage7Service().run(ctx, ui)
+    return Stage7Service().run(
+        ctx,
+        ui,
+        dispatch_outbox=getattr(args, "dispatch_outbox", None),
+        dispatch_only_indices=getattr(args, "dispatch_only_indices", None),
+    )
 
 
 if __name__ == "__main__":
