@@ -217,11 +217,39 @@ def build_item_key(
     return f"{año}|{mes}|{boleta}|{correo}|{kind}".lower()
 
 
+def comparacion_desde_fila(fila) -> list[dict[str, str]]:
+    """Qué envió el docente vs qué se esperaba (solo filas con boleta leída)."""
+    from stages.docente_mensajes import comparar_boleta_con_solicitud
+
+    if _celda_texto(fila.get("Estado_Recepcion", "")).upper() == "NO RECIBIDO":
+        return []
+    try:
+        return comparar_boleta_con_solicitud(fila)
+    except Exception:
+        return []
+
+
+def _comparacion_explica_observacion(obs_l: str, diferencias: list[dict[str, str]]) -> bool:
+    """La comparación solo reemplaza al texto del Excel si cubre lo que ese texto dice."""
+    campos = {d.get("campo") for d in diferencias}
+    pistas = (
+        ("glosa", "Glosa"),
+        ("monto", "Monto bruto"),
+        ("totalhonorarios", "Monto bruto"),
+        ("rut receptor", "Razón social a quien se emite"),
+        ("razón social", "Razón social a quien se emite"),
+        ("razon social", "Razón social a quien se emite"),
+    )
+    mencionados = {campo for pista, campo in pistas if pista in obs_l}
+    return not mencionados or mencionados <= campos
+
+
 def problema_desde_fila(fila) -> tuple[str, str]:
     """(problema principal, detalle) en lenguaje del docente."""
     from stages.docente_mensajes import (
         detalle_descartes_docente,
         observacion_principal_docente,
+        resumen_diferencias,
     )
 
     obs = _celda_texto(fila.get("Observaciones", ""))
@@ -251,6 +279,15 @@ def problema_desde_fila(fila) -> tuple[str, str]:
     else:
         detalle = descartes
 
+    diferencias = comparacion_desde_fila(fila)
+    if diferencias and _comparacion_explica_observacion(obs_l, diferencias):
+        return (
+            f"Detectamos un problema en {boleta_label}: no coincide con lo solicitado en "
+            f"{resumen_diferencias(diferencias)}. "
+            "Debe anularla y reenviar PDF + XML corregidos.",
+            detalle,
+        )
+
     if obs and obs.upper() not in {"OK", "N/A"}:
         # Reescribir obs antiguas demasiado técnicas
         if any(
@@ -261,8 +298,12 @@ def problema_desde_fila(fila) -> tuple[str, str]:
                 [p.strip() for p in descartes.split(";") if p.strip()] or [obs],
                 fila,
             )
+        obs_limpia = obs.rstrip(" .")
+        if obs_l.startswith(("recibimos", "la boleta", "aún no", "aun no")):
+            # Ya es una frase completa y dice qué hacer; no se envuelve de nuevo.
+            return f"{obs_limpia}.", detalle
         return (
-            f"Detectamos un problema en {boleta_label}: {obs}. "
+            f"Detectamos un problema en {boleta_label}: {obs_limpia}. "
             "Debe anularla y reenviar PDF + XML corregidos.",
             detalle,
         )
@@ -503,6 +544,7 @@ def procesar_correos(
                 numero_boleta=numero_boleta,
                 emplid=emplid,
                 glosa=str(fila.get("GLOSA", "") or "").strip(),
+                comparacion=comparacion_desde_fila(fila) if kind != "ok" else None,
             )
 
         preview = _preview_payload(

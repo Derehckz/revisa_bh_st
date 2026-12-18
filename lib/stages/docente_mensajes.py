@@ -20,6 +20,168 @@ def folio_desde_archivo(archivo: str) -> str:
     return m.group(1) if m else base
 
 
+_MESES = (
+    "enero", "febrero", "marzo", "abril", "mayo", "junio",
+    "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre",
+)
+
+
+def _texto(valor: object) -> str:
+    """Celda vacía de Excel (NaN) → cadena vacía, nunca «nan»."""
+    if valor is None:
+        return ""
+    try:
+        if valor != valor:  # NaN
+            return ""
+    except Exception:
+        pass
+    texto = str(valor).strip()
+    return "" if texto.lower() in {"nan", "none", "nat"} else texto
+
+
+def _sin_tildes(texto: str) -> str:
+    import unicodedata
+
+    base = unicodedata.normalize("NFKD", texto.lower())
+    return "".join(c for c in base if not unicodedata.combining(c))
+
+
+def _mes_en_texto(texto: str) -> str:
+    t = _sin_tildes(texto)
+    for mes in _MESES:
+        if mes in t:
+            return mes
+    return ""
+
+
+def _rut_normalizado(valor: object) -> str:
+    return re.sub(r"[^0-9K]", "", _texto(valor).upper()).lstrip("0")
+
+
+def _rut_legible(valor: object) -> str:
+    limpio = _rut_normalizado(valor)
+    if len(limpio) < 2:
+        return _texto(valor)
+    return f"{limpio[:-1]}-{limpio[-1]}"
+
+
+def _monto_a_numero(valor: object) -> float | None:
+    texto = _texto(valor).replace("$", "").strip()
+    if not texto:
+        return None
+    try:
+        return float(texto)
+    except ValueError:
+        pass
+    try:
+        return float(texto.replace(".", "").replace(",", "."))
+    except ValueError:
+        return None
+
+
+def comparar_boleta_con_solicitud(fila: dict[str, Any] | Any) -> list[dict[str, str]]:
+    """
+    Diferencias entre lo que envió el docente y lo que pedía la solicitud.
+
+    Cada elemento: campo, enviado, esperado, explicacion (en lenguaje del docente).
+    Solo se incluyen campos que realmente difieren y que se pueden comparar.
+    """
+    get = fila.get if hasattr(fila, "get") else (lambda k, d=None: getattr(fila, k, d))
+    items: list[dict[str, str]] = []
+
+    # --- Glosa ---------------------------------------------------------
+    glosa_pedida = _texto(get("GLOSA", ""))
+    glosa_boleta = _texto(get("descripcionLinea_XML", ""))
+    if glosa_pedida and glosa_boleta:
+        try:
+            from stages.stage3.revision_core import glosas_coinciden
+
+            coincide = glosas_coinciden(glosa_pedida, glosa_boleta)
+        except Exception:
+            coincide = True
+        if not coincide:
+            pistas: list[str] = []
+            prov_ped = _es_provisionado(glosa_pedida)
+            prov_bol = _es_provisionado(glosa_boleta)
+            if prov_ped and not prov_bol:
+                pistas.append("La solicitud es PROVISIONADO y la boleta no lo indica.")
+            elif prov_bol and not prov_ped:
+                pistas.append("La boleta indica PROVISIONADO pero la solicitud no lo pedía.")
+            mes_ped = _mes_en_texto(glosa_pedida)
+            mes_bol = _mes_en_texto(glosa_boleta)
+            if mes_ped and mes_bol and mes_ped != mes_bol:
+                pistas.append(
+                    f"La boleta menciona {mes_bol.capitalize()} y esta solicitud es de {mes_ped.capitalize()}."
+                )
+            if not pistas:
+                pistas.append("Revise el convenio, el código y el mes: deben ser los mismos de la solicitud.")
+            items.append(
+                {
+                    "campo": "Glosa",
+                    "enviado": glosa_boleta,
+                    "esperado": glosa_pedida,
+                    "explicacion": (
+                        "La glosa es la descripción del servicio que va dentro de la boleta. "
+                        "Debe corresponder a esta solicitud para que podamos reconocerla y aceptarla. "
+                        + " ".join(pistas)
+                    ),
+                }
+            )
+
+    # --- Monto ---------------------------------------------------------
+    monto_ped = _monto_a_numero(get("CUS_TOT_HON", ""))
+    monto_bol = _monto_a_numero(get("totalHonorarios_XML", ""))
+    if monto_ped is not None and monto_bol is not None and abs(monto_ped - monto_bol) > 0.01:
+        items.append(
+            {
+                "campo": "Monto bruto",
+                "enviado": format_monto_cl(monto_bol),
+                "esperado": format_monto_cl(monto_ped),
+                "explicacion": (
+                    "El monto bruto de la boleta debe ser exactamente el de esta solicitud. "
+                    "Si es distinto no podemos aceptarla."
+                ),
+            }
+        )
+
+    # --- Razón social (receptor) ---------------------------------------
+    rut_ped = _rut_normalizado(get("RUT RAZON", ""))
+    rut_bol = _rut_normalizado(get("rutReceptorCompleto_XML", ""))
+    if rut_ped and rut_bol and rut_ped != rut_bol:
+        nombre_ped = _texto(get("NOMBRE RAZON", ""))
+        nombre_bol = _texto(get("nombreReceptor_XML", ""))
+        esperado = f"{nombre_ped} (RUT {_rut_legible(rut_ped)})" if nombre_ped else f"RUT {_rut_legible(rut_ped)}"
+        enviado = f"{nombre_bol} (RUT {_rut_legible(rut_bol)})" if nombre_bol else f"RUT {_rut_legible(rut_bol)}"
+        items.append(
+            {
+                "campo": "Razón social a quien se emite",
+                "enviado": enviado,
+                "esperado": esperado,
+                "explicacion": (
+                    "La boleta debe estar emitida a nombre de la razón social de esta solicitud "
+                    "(nombre y RUT del receptor), no a otra institución."
+                ),
+            }
+        )
+
+    return items
+
+
+def resumen_diferencias(items: list[dict[str, str]]) -> str:
+    """«la glosa», «la glosa y el monto», «la glosa, el monto y la razón social»."""
+    nombres = {
+        "Glosa": "la glosa",
+        "Monto bruto": "el monto",
+        "Razón social a quien se emite": "la razón social",
+    }
+    partes = [nombres.get(i["campo"], i["campo"].lower()) for i in items]
+    if not partes:
+        return ""
+    if len(partes) == 1:
+        return partes[0]
+    return ", ".join(partes[:-1]) + " y " + partes[-1]
+
+
 def _es_provisionado(texto: object) -> bool:
     t = str(texto or "").lower()
     return any(p in t for p in ("provisionado", "provisonado", "provs"))
@@ -66,25 +228,33 @@ def explicar_descarte_docente(
             if m2:
                 monto_ped = format_monto_cl(m2.group(1))
 
+    glosa_boleta = ""
+    m_glosa = re.search(r"\(boleta:\s*«([^»]*)»\)", str(motivo or ""))
+    if m_glosa:
+        glosa_boleta = m_glosa.group(1).strip()
+    dice = f" Su boleta dice: «{glosa_boleta}»." if glosa_boleta else ""
+
     if "glosa/provisión" in motivo_l or "provision" in motivo_l and "inconsistente" in motivo_l:
         if _es_provisionado(glosa):
             return (
                 f"La boleta nº {folio}"
                 + (f" por {monto_bh}" if monto_bh and monto_bh != "N/A" else "")
-                + " no incluye «PROVISIONADO» en la glosa. "
-                f"La solicitud{pedida} pedía la glosa: «{glosa or 'PROVISIONADO'}»."
+                + " no incluye «PROVISIONADO» en la glosa."
+                + dice
+                + f" La solicitud{pedida} pedía: «{glosa or 'PROVISIONADO'}»."
             )
         return (
             f"La boleta nº {folio} indica PROVISIONADO en la glosa, "
-            f"pero la solicitud{pedida} no lo pedía"
-            + (f" (glosa: «{glosa}»)" if glosa else "")
-            + "."
+            f"pero la solicitud{pedida} no lo pedía."
+            + dice
+            + (f" La solicitud pedía: «{glosa}»." if glosa else "")
         )
 
     if "glosa distinta" in motivo_l:
         return (
-            f"La boleta nº {folio} tiene una glosa distinta a la solicitada"
-            + (f" (pedida: «{glosa}»)." if glosa else ". Debe regenerar con la glosa exacta del correo de solicitud.")
+            f"La boleta nº {folio} tiene una glosa distinta a la solicitada."
+            + dice
+            + (f" La solicitud pedía: «{glosa}»." if glosa else " Debe regenerar con la glosa exacta del correo de solicitud.")
         )
 
     if "monto" in motivo_l and ("distinto" in motivo_l or "diferente" in motivo_l):
@@ -101,12 +271,29 @@ def explicar_descarte_docente(
         )
 
     if "rut receptor" in motivo_l or "razón" in motivo_l:
+        m_rut = re.search(
+            r"rut receptor xml\s*\(([^)]*)\).*?rut razón[^(]*\(([^)]*)\)", str(motivo or ""), re.I
+        )
+        if m_rut:
+            return (
+                f"La boleta nº {folio} está emitida al RUT {_rut_legible(m_rut.group(1))}, "
+                f"pero esta solicitud{pedida} debe emitirse a la razón social con RUT "
+                f"{_rut_legible(m_rut.group(2))}."
+            )
         return (
             f"La boleta nº {folio} está emitida a otra razón social / RUT receptor "
             f"distinto al de esta solicitud{pedida}."
         )
 
     if "rut emisor" in motivo_l:
+        m_em = re.search(
+            r"rut emisor xml\s*\(([^)]*)\).*?docente\s*\(([^)]*)\)", str(motivo or ""), re.I
+        )
+        if m_em:
+            return (
+                f"La boleta nº {folio} fue emitida por el RUT {m_em.group(1).strip()} (sin dígito verificador), "
+                f"pero el docente de esta solicitud tiene el RUT {m_em.group(2).strip()}."
+            )
         return f"La boleta nº {folio} no coincide con su RUT de emisor."
 
     if "falta pdf" in motivo_l or "pdf pareado" in motivo_l:

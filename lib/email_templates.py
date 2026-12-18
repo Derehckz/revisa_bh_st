@@ -327,8 +327,39 @@ def generar_cuerpo_recepcion_problema(
     numero_boleta: str = "",
     emplid: str = "",
     glosa: str = "",
+    comparacion: list[dict] | None = None,
 ) -> str:
     """Aviso cuando llegó BH con error o no hizo match con la solicitud."""
+    from html import escape as _esc
+
+    comparacion_block = ""
+    if comparacion:
+        filas = []
+        for item in comparacion:
+            filas.append(
+                f"""
+                <div style="margin: 0 0 14px 0;">
+                    <p style="margin: 0 0 6px 0; font-size: 15px; color: #0c5460;"><strong>{_esc(str(item.get("campo", "")))}</strong></p>
+                    <table style="width: 100%; border-collapse: collapse; font-size: 14px;">
+                        <tr>
+                            <td style="padding: 6px 8px; width: 38%; background: #f8d7da; color: #721c24; vertical-align: top;"><strong>Lo que usted envió</strong></td>
+                            <td style="padding: 6px 8px; background: #fdf0f1; color: #721c24;">{_esc(str(item.get("enviado", "")))}</td>
+                        </tr>
+                        <tr>
+                            <td style="padding: 6px 8px; background: #d4edda; color: #155724; vertical-align: top;"><strong>Lo que esperábamos</strong></td>
+                            <td style="padding: 6px 8px; background: #eef8f0; color: #155724;">{_esc(str(item.get("esperado", "")))}</td>
+                        </tr>
+                    </table>
+                    <p style="margin: 6px 0 0 0; font-size: 14px; line-height: 1.5; color: #0c5460;">💡 {_esc(str(item.get("explicacion", "")))}</p>
+                </div>
+                """
+            )
+        comparacion_block = f"""
+            <div style="background-color: #d1ecf1; padding: 15px; border-radius: 6px; margin: 20px 0; border-left: 4px solid #17a2b8;">
+                <h3 style="color: #0c5460; margin: 0 0 12px 0;">🔍 Qué encontramos en su boleta</h3>
+                {''.join(filas)}
+            </div>
+        """
     problema_txt = _safe_str(problema).strip() or "La boleta recibida no coincide con lo solicitado."
     descartes_txt = _safe_str(detalle_descartes).strip()
     monto_txt = _format_monto(monto_esperado) if monto_esperado not in (None, "") else "N/A"
@@ -338,10 +369,24 @@ def generar_cuerpo_recepcion_problema(
     glosa_txt = _safe_str(glosa).strip() or "N/A"
     descartes_block = ""
     if descartes_txt:
+        import re as _re
+
+        puntos = [p.strip() for p in _re.split(r"\s*•\s*", descartes_txt) if p.strip()]
+        if "•" in descartes_txt and puntos:
+            cuerpo_descartes = (
+                '<ul style="margin: 0; padding-left: 20px; color: #495057; font-size: 14px; line-height: 1.6;">'
+                + "".join(f'<li style="margin-bottom: 6px;">{_esc(p)}</li>' for p in puntos)
+                + "</ul>"
+            )
+        else:
+            cuerpo_descartes = (
+                '<p style="margin: 0; color: #495057; font-size: 14px; line-height: 1.5; '
+                f'white-space: pre-wrap;">{_esc(descartes_txt)}</p>'
+            )
         descartes_block = f"""
             <div style="background-color: #f8f9fa; padding: 15px; border-radius: 6px; margin: 20px 0; border-left: 4px solid #6c757d;">
                 <h3 style="color: #343a40; margin: 0 0 10px 0;">📎 Qué revisamos de lo enviado</h3>
-                <p style="margin: 0; color: #495057; font-size: 14px; line-height: 1.5; white-space: pre-wrap;">{descartes_txt}</p>
+                {cuerpo_descartes}
             </div>
         """
     return f"""
@@ -371,7 +416,7 @@ def generar_cuerpo_recepcion_problema(
                 <h3 style="color: #721c24; margin: 0 0 10px 0;">❗ Motivo</h3>
                 <p style="margin: 0; color: #721c24; font-size: 15px; line-height: 1.5;">{problema_txt}</p>
             </div>
-
+            {comparacion_block}
             <div style="background-color: #fff3cd; padding: 15px; border-radius: 6px; margin: 20px 0; border-left: 4px solid #ffc107;">
                 <h3 style="color: #856404; margin: 0 0 10px 0;">📋 Lo que pedimos en la solicitud</h3>
                 <ul style="list-style: none; padding: 0; margin: 0; color: #856404;">

@@ -286,6 +286,15 @@ def main(args=None):
     except Exception as e:
         utils.print_warning(f"No se pudo usar filtro canónico DB ({e}); se usa filtro local.")
         df_filtrado, exclusiones = filtrar_filas_informe_final(df_hoja, ruta_mes)
+    try:
+        df_local, _excl_local = filtrar_filas_informe_final(df_hoja, ruta_mes)
+        if len(df_filtrado) < len(df_local):
+            utils.print_warning(
+                f"La base de datos acepta {len(df_filtrado)} boleta(s) y el Excel {len(df_local)}. "
+                "Faltan datos XML en la base; vuelve a ejecutar el paso 4 antes de confiar en el informe."
+            )
+    except Exception:
+        pass
     n_excl = sum(exclusiones.values())
     if n_excl:
         detalle = ", ".join(f"{k}={v}" for k, v in sorted(exclusiones.items()))

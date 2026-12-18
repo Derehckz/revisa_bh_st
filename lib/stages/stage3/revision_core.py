@@ -409,18 +409,31 @@ def glosas_coinciden(glosa_excel: object, glosa_xml: object) -> bool:
     return clasificar_coincidencia_glosa(glosa_excel, glosa_xml) != "distinta"
 
 
+def _texto_celda(valor: object) -> str:
+    """Una celda vacía de Excel llega como NaN; no es el texto «nan»."""
+    if valor is None:
+        return ""
+    try:
+        if pd.isna(valor):
+            return ""
+    except (TypeError, ValueError):
+        pass
+    texto = str(valor).strip()
+    return "" if texto.lower() in {"nan", "none", "nat"} else texto
+
+
 def glosa_xml_de_fila(fila, ruta_carpeta: str | None = None) -> str:
     """Obtiene la glosa del XML asignado (columna del paso 4 o lectura directa)."""
-    glosa_xml = str(fila.get("descripcionLinea_XML", "") or "").strip()
+    glosa_xml = _texto_celda(fila.get("descripcionLinea_XML", ""))
     if glosa_xml:
         return glosa_xml
-    archivo = str(fila.get("archivo_xml", "") or "").strip()
+    archivo = _texto_celda(fila.get("archivo_xml", ""))
     if not archivo or not ruta_carpeta:
         return ""
     datos = extraer_datos_xml(os.path.join(ruta_carpeta, archivo))
     if "error" in datos:
         return ""
-    return str(datos.get("descripcionLinea", "") or "").strip()
+    return _texto_celda(datos.get("descripcionLinea", ""))
 
 
 def glosa_recibida_es_valida(fila, ruta_carpeta: str | None = None) -> bool:
@@ -653,10 +666,12 @@ def procesar_filas(df, ruta_carpeta, ui: InteractionPort) -> tuple[pd.DataFrame,
             glosa_excel = str(fila.get("GLOSA", ""))
 
             if not glosas_coinciden(glosa_excel, descripcion_xml):
+                glosa_boleta = _texto_celda(descripcion_xml).replace(";", ",")
+                en_boleta = f" (boleta: «{glosa_boleta}»)" if glosa_boleta else ""
                 if es_provisionado(glosa_excel) != es_provisionado(descripcion_xml):
-                    motivo_glosa = "glosa/provisión inconsistente entre solicitud y XML"
+                    motivo_glosa = f"glosa/provisión inconsistente entre solicitud y XML{en_boleta}"
                 else:
-                    motivo_glosa = "glosa distinta entre solicitud y XML"
+                    motivo_glosa = f"glosa distinta entre solicitud y XML{en_boleta}"
                 _registrar_descarte(descartes, archivo_xml, motivo_glosa)
                 continue
 

@@ -181,6 +181,9 @@ def procesar_filas(
                 else None,
                 datos=datos,
                 observaciones_xml=str(df.at[idx, "Observaciones_XML"]).strip() or None,
+                monto_bruto=fila.get("CUS_TOT_HON"),
+                rut_razon=str(fila.get("RUT RAZON", "")).strip() or None,
+                archivo_xml=archivo_xml,
             )
 
     stats = {
