@@ -1,11 +1,10 @@
 """Contexto de ejecución por etapa."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from interaction.types import SupervisionMode
-from stages.bridged_args import BridgedContext
 
 
 @dataclass
@@ -349,50 +348,205 @@ class Stage7Context:
         )
 
 
-# --- Etapas bridged (0, 6, 8, 9, 10) --------------------------------------
-#
-# Estas etapas siguen ejecutando el script legacy en `etapas/` vía
-# `stages.bridged_runner.run_bridged_stage`, pero exponen un contexto propio
-# (subclase de `BridgedContext` con `stage_num` fijo) para que el runner
-# interactivo las trate igual que las etapas ya migradas a servicio
-# (`StageNContext.from_api_params` + `StageNService().run(ctx, ui)`).
+# --- Etapas 0, 6, 8, 9 y 10 ---------------------------------------------
+
+
+def _texto_param(params: dict[str, Any], clave: str) -> str | None:
+    valor = params.get(clave)
+    return str(valor).strip() if valor not in (None, "") else None
 
 
 @dataclass
-class Stage0Context(BridgedContext):
+class _PeriodoContext:
+    """Campos comunes de las etapas que trabajan sobre la carpeta de un mes."""
+
+    year: str | None = None
+    month: str | None = None
+    sheet: str | None = None
+    supervised: bool = False
+    streamlined: bool = False
+
+    @classmethod
+    def _base_args(cls, args: Any) -> dict[str, Any]:
+        year = getattr(args, "year", None)
+        return {
+            "year": str(year) if year not in (None, "") else None,
+            "month": getattr(args, "month", None),
+            "sheet": getattr(args, "sheet", None),
+            "supervised": False,
+            "streamlined": False,
+        }
+
+    @classmethod
+    def _base_api(cls, params: dict[str, Any]) -> dict[str, Any]:
+        from stages.streamlined import param_streamlined
+
+        return {
+            "year": str(params["year"]) if params.get("year") is not None else None,
+            "month": _texto_param(params, "month"),
+            "sheet": _texto_param(params, "sheet"),
+            "supervised": True,
+            "streamlined": param_streamlined(params),
+        }
+
+
+@dataclass
+class Stage0Context:
+    year: str | None = None
+    month: str | None = None
+    ruta_maestro: str | None = None
+    archivo_maestro: str | None = None
+    ruta_bd: str | None = None
+    ruta_salida: str | None = None
+    csv_nuevos_docentes: str | None = None
+    interactivo: bool = True
+    """Sin usuario no se piden fichas ni se elige el maestro entre varios: se falla con un mensaje claro."""
+    supervised: bool = False
+    streamlined: bool = False
+    archivos_api: dict[str, str | None] = field(default_factory=dict)
+
+    @classmethod
+    def from_args(cls, args: Any) -> "Stage0Context":
+        import utils
+
+        año = getattr(args, "año", None)
+        return cls(
+            year=str(año) if año is not None else None,
+            month=getattr(args, "mes", None),
+            ruta_maestro=getattr(args, "ruta_maestro", None),
+            archivo_maestro=getattr(args, "archivo_maestro", None),
+            ruta_bd=getattr(args, "ruta_bd", None),
+            ruta_salida=getattr(args, "ruta_salida", None),
+            csv_nuevos_docentes=getattr(args, "csv_nuevos_docentes", None),
+            interactivo=not utils.is_non_interactive(),
+        )
+
     @classmethod
     def from_api_params(cls, params: dict[str, Any]) -> "Stage0Context":
-        base = BridgedContext.from_api_params(0, params)
-        return cls(**vars(base))
+        from stages.streamlined import param_streamlined
+
+        return cls(
+            year=str(params["year"]) if params.get("year") is not None else None,
+            month=_texto_param(params, "month"),
+            interactivo=True,
+            supervised=True,
+            streamlined=param_streamlined(params),
+            archivos_api={k: _texto_param(params, k) for k in ("maestro_file", "bd_file", "output_file")},
+        )
+
+    def resolver_archivos_api(self) -> None:
+        """Rutas confinadas del maestro, la BD y la salida pedidas por la API (ValueError si no son válidas)."""
+        if not self.year or not self.month or not any(self.archivos_api.values()):
+            return
+        import stage_commands
+
+        rutas = stage_commands.rutas_paso0(self.year, self.month, **self.archivos_api)
+        self.ruta_maestro = rutas["maestro"] or self.ruta_maestro
+        self.ruta_bd = rutas["bd"] or self.ruta_bd
+        self.ruta_salida = rutas["salida"] or self.ruta_salida
 
 
 @dataclass
-class Stage6Context(BridgedContext):
+class Stage6Context(_PeriodoContext):
+    publicar: bool = False
+    """Al terminar: aviso report.ready, rastro en logs_informe, reinicio de Contabilidad y snapshot (web)."""
+
+    @classmethod
+    def from_args(cls, args: Any) -> "Stage6Context":
+        return cls(**cls._base_args(args))
+
     @classmethod
     def from_api_params(cls, params: dict[str, Any]) -> "Stage6Context":
-        base = BridgedContext.from_api_params(6, params)
-        return cls(**vars(base))
+        return cls(**cls._base_api(params), publicar=True)
+
+
+def ruta_en_raiz(rel: str | None) -> str | None:
+    """Las rutas relativas que llegan por la API cuelgan de BH_RAIZ."""
+    if not rel:
+        return None
+    import os
+
+    import config
+
+    rel = rel.replace("/", os.sep)
+    return rel if os.path.isabs(rel) else os.path.join(config.RAIZ, rel)
 
 
 @dataclass
-class Stage8Context(BridgedContext):
+class Stage8Context(_PeriodoContext):
+    mover: bool = False
+    dry_run: bool = False
+    no_interactive: bool = False
+    map_csv: str | None = None
+
+    @classmethod
+    def from_args(cls, args: Any) -> "Stage8Context":
+        return cls(
+            **cls._base_args(args),
+            mover=bool(getattr(args, "mover", False)),
+            dry_run=bool(getattr(args, "dry_run", False)),
+            no_interactive=bool(getattr(args, "no_interactive", False)),
+            map_csv=getattr(args, "map", None),
+        )
+
     @classmethod
     def from_api_params(cls, params: dict[str, Any]) -> "Stage8Context":
-        base = BridgedContext.from_api_params(8, params)
-        return cls(**vars(base))
+        return cls(
+            **cls._base_api(params),
+            mover=bool(params.get("mover")),
+            dry_run=bool(params.get("dry_run")),
+            no_interactive=bool(params.get("no_interactive")),
+            map_csv=ruta_en_raiz(_texto_param(params, "map_csv")),
+        )
 
 
 @dataclass
-class Stage9Context(BridgedContext):
+class Stage9Context(_PeriodoContext):
+    agrupar_archivos: bool = False
+
+    @classmethod
+    def from_args(cls, args: Any) -> "Stage9Context":
+        return cls(**cls._base_args(args), agrupar_archivos=bool(getattr(args, "agrupar_archivos", False)))
+
     @classmethod
     def from_api_params(cls, params: dict[str, Any]) -> "Stage9Context":
-        base = BridgedContext.from_api_params(9, params)
-        return cls(**vars(base))
+        return cls(**cls._base_api(params), agrupar_archivos=bool(params.get("agrupar_archivos")))
+
+
+def _procesos_por_defecto() -> int:
+    from multiprocessing import cpu_count
+
+    return max(1, cpu_count() - 1)
 
 
 @dataclass
-class Stage10Context(BridgedContext):
+class Stage10Context(_PeriodoContext):
+    institucion: str | None = None
+    dry_run: bool = False
+    force: bool = False
+    mark: bool = True
+    ocr: bool = False
+    rename: bool = False
+    processes: int = field(default_factory=_procesos_por_defecto)
+
+    @classmethod
+    def from_args(cls, args: Any) -> "Stage10Context":
+        return cls(
+            **cls._base_args(args),
+            institucion=getattr(args, "institucion", None),
+            dry_run=bool(getattr(args, "dry_run", False)),
+            force=bool(getattr(args, "force", False)),
+            mark=bool(getattr(args, "mark", True)),
+            ocr=bool(getattr(args, "ocr", False)),
+            rename=bool(getattr(args, "rename", False)),
+            processes=int(getattr(args, "processes", None) or _procesos_por_defecto()),
+        )
+
     @classmethod
     def from_api_params(cls, params: dict[str, Any]) -> "Stage10Context":
-        base = BridgedContext.from_api_params(10, params)
-        return cls(**vars(base))
+        return cls(
+            **cls._base_api(params),
+            institucion=_texto_param(params, "institucion"),
+            dry_run=bool(params.get("dry_run")),
+            force=bool(params.get("force")),
+        )

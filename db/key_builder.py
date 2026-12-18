@@ -1,6 +1,8 @@
 """Construcción de claves de boleta para evitar colisiones por docente."""
 from __future__ import annotations
 
+from domain.glosa import contiene_provisionado_literal
+
 
 def _clean(value) -> str:
     if value is None:
@@ -10,7 +12,7 @@ def _clean(value) -> str:
 
 
 def is_provisionado_glosa(glosa: object) -> bool:
-    return "provisionado" in _clean(glosa).lower()
+    return contiene_provisionado_literal(_clean(glosa))
 
 
 def build_boleta_key(row: dict, row_index: int | None = None) -> str:

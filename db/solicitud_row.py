@@ -52,6 +52,28 @@ SOLICITUD_COLUMNS: list[str] = [
     "Correo_Recepcion_Enviado",
 ]
 
+# Columnas que escriben los pasos 3 a 5 y pueden quedar vacías legítimamente.
+OPERATIONAL_COLUMNS: frozenset[str] = frozenset(
+    {
+        "Observaciones",
+        "Observacion_Descartes",
+        "archivo_xml",
+        "rutEmisorCompleto_XML",
+        "rutReceptorCompleto_XML",
+        "nombreReceptor_XML",
+        "porcentajeImpuesto_XML",
+        "totalHonorarios_XML",
+        "liquidoHonorarios_XML",
+        "impuestoHonorarios_XML",
+        "descripcionLinea_XML",
+        "fechaBoleta_XML",
+        "numeroBoleta_XML",
+        "Archivo_XML_Usado",
+        "Observaciones_XML",
+        "Correo_Recepcion_Enviado",
+    }
+)
+
 
 def _json_safe(value: Any) -> Any:
     if value is None:
@@ -108,12 +130,17 @@ def merge_solicitud_row(
 ) -> dict[str, Any]:
     """
     Fusiona filas: por defecto el incoming no-vacío pisa al existente.
-    Campos vacíos del incoming no borran valores ya guardados.
+    Campos vacíos del incoming no borran valores ya guardados, salvo las columnas
+    operativas (pasos 3 a 5) que la fila trae explícitamente vacías: esas se limpian
+    para que la base no conserve un XML u observación que el Excel ya no tiene.
     """
     base = serialize_solicitud_row(existing)
     nxt = serialize_solicitud_row(incoming)
+    presentes = set((incoming or {}).keys())
     for key, value in nxt.items():
         if value is None or value == "":
+            if key in OPERATIONAL_COLUMNS and key in presentes:
+                base[key] = None
             continue
         if prefer_incoming or base.get(key) in (None, ""):
             base[key] = value

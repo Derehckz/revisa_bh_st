@@ -3,19 +3,14 @@ import { Link } from "react-router-dom";
 import { ArrowUpRight, Search, X } from "lucide-react";
 import type { PagosReportItem, PagosReportResponse } from "@/shared/api/types";
 import { formatRutCl } from "@/shared/lib/display-format";
-import { cn, toCurrency } from "@/shared/lib/utils";
+import { toCurrency } from "@/shared/lib/display-format";
+import { cn } from "@/shared/lib/utils";
 import { Badge } from "@/shared/ui/badge";
 import { Input } from "@/shared/ui/input";
 import { TD, TH, Table, TableWrapper } from "@/shared/ui/table";
+import { statusTone } from "@/shared/lib/status-tone";
 
 type MailFilter = "todos" | "enviado" | "pendiente" | "error" | "omitido";
-
-function mailTone(status: string): "success" | "warning" | "danger" | "default" {
-  if (status === "enviado") return "success";
-  if (status === "pendiente" || status === "omitido") return "warning";
-  if (status === "error") return "danger";
-  return "default";
-}
 
 function formatName(name: string): string {
   const s = name.trim();
@@ -206,7 +201,7 @@ export function PagosReportPanel({ data, year, month, sourceLabel }: Props) {
                     </TD>
                     <TD className="text-right tabular-nums text-sm font-semibold">{toCurrency(it.liquido)}</TD>
                     <TD>
-                      <Badge tone={mailTone(it.mail_status)}>{it.mail_status_label}</Badge>
+                      <Badge tone={statusTone(it.mail_status)}>{it.mail_status_label}</Badge>
                     </TD>
                   </tr>
                 );

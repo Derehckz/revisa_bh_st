@@ -94,7 +94,7 @@ def test_period_based_endpoints_if_data_exists(client: TestClient):
 
 def test_db_migrate_endpoint(client: TestClient, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(
-        "api.operations.db_migrate",
+        "api.maintenance.db_migrate",
         lambda: {"ok": True, "message": "Migraciones aplicadas (head)"},
     )
     resp = client.post("/operations/db/migrate", headers=_auth_headers(), json={})
@@ -104,7 +104,7 @@ def test_db_migrate_endpoint(client: TestClient, monkeypatch: pytest.MonkeyPatch
 
 def test_db_consistency_endpoint(client: TestClient, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(
-        "api.operations.db_consistency_check",
+        "api.maintenance.db_consistency_check",
         lambda limit=20: {"ok": True, "findings": [], "critical_count": 0, "warning_count": 0},
     )
     resp = client.post(
@@ -118,7 +118,7 @@ def test_db_consistency_endpoint(client: TestClient, monkeypatch: pytest.MonkeyP
 
 def test_server_restart_endpoint(client: TestClient, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(
-        "api.operations.server_restart",
+        "api.maintenance.server_restart",
         lambda port=8000: {"ok": True, "message": "Reiniciando"},
     )
     resp = client.post("/operations/server/restart", headers=_auth_headers(), json={})

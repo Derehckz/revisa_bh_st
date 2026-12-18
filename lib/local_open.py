@@ -11,17 +11,35 @@ import config
 import stage_commands
 
 
-def _safe_under_raiz(path: str) -> bool:
+EXTENSIONES_PERMITIDAS = frozenset({".xlsx", ".pdf", ".xml", ".json", ".txt", ".log"})
+
+
+def _dentro_de(base: str, path: str) -> bool:
     try:
-        root = os.path.abspath(config.RAIZ)
-        target = os.path.abspath(path)
+        root = os.path.realpath(base)
+        target = os.path.realpath(path)
         return os.path.commonpath([root, target]) == root
     except ValueError:
         return False
 
 
+def _safe_under_raiz(path: str) -> bool:
+    return _dentro_de(config.RAIZ, path)
+
+
+def _validar_extension(path: str) -> None:
+    if os.path.splitext(path)[1].lower() not in EXTENSIONES_PERMITIDAS:
+        raise ValueError("Tipo de archivo no permitido.")
+
+
 def resolve_period_dir(year: int | str, month: str) -> str:
-    month_dir = os.path.abspath(os.path.join(config.RAIZ, str(year), str(month).strip()))
+    from db.period_label import normalizar_mes
+
+    mes = normalizar_mes(month)
+    año = str(year).strip()
+    if mes is None or not año.isdigit():
+        raise ValueError("Período inválido.")
+    month_dir = os.path.realpath(os.path.join(config.RAIZ, año, mes))
     if not _safe_under_raiz(month_dir):
         raise ValueError("Ruta fuera de la carpeta del proyecto.")
     if not os.path.isdir(month_dir):
@@ -30,10 +48,15 @@ def resolve_period_dir(year: int | str, month: str) -> str:
 
 
 def resolve_period_file(year: int | str, month: str, *, name: str = "Solicitud.xlsx") -> str:
+    """Archivo directo de la carpeta del mes, con extensión permitida."""
+    nombre = str(name or "").strip()
+    if not nombre or os.path.basename(nombre.replace("\\", "/")) != nombre or nombre in (".", ".."):
+        raise ValueError("Nombre de archivo inválido.")
+    _validar_extension(nombre)
     month_dir = resolve_period_dir(year, month)
-    path = os.path.abspath(os.path.join(month_dir, name))
-    if not _safe_under_raiz(path):
-        raise ValueError("Ruta fuera de la carpeta del proyecto.")
+    path = os.path.realpath(os.path.join(month_dir, nombre))
+    if not _dentro_de(month_dir, path):
+        raise ValueError("Ruta fuera de la carpeta del mes.")
     if not os.path.isfile(path):
         raise FileNotFoundError(f"No existe: {path}")
     return path
@@ -86,9 +109,10 @@ end run
 
 def open_local_file(path: str) -> dict[str, Any]:
     """Abre un archivo con la app asociada (Excel, Vista Previa, etc.)."""
-    abs_path = os.path.abspath(path)
+    abs_path = os.path.realpath(path)
     if not _safe_under_raiz(abs_path):
         raise ValueError("Ruta fuera de la carpeta del proyecto.")
+    _validar_extension(abs_path)
     if not os.path.isfile(abs_path):
         raise FileNotFoundError(f"No existe: {abs_path}")
 
@@ -103,7 +127,7 @@ def open_local_file(path: str) -> dict[str, Any]:
 
 def open_local_folder(path: str) -> dict[str, Any]:
     """Abre una carpeta en el Finder o en el Explorador."""
-    abs_path = os.path.abspath(path)
+    abs_path = os.path.realpath(path)
     if not _safe_under_raiz(abs_path):
         raise ValueError("Ruta fuera de la carpeta del proyecto.")
     if not os.path.isdir(abs_path):
@@ -124,4 +148,4 @@ def open_stage_primary(year: int | str, month: str, stage_num: int) -> dict[str,
         raise FileNotFoundError(
             f"No hay artefacto principal del paso {stage_num} en {month} {year}."
         )
-    return open_local_file(path)
+    return open_local_file(resolve_period_file(year, month, name=os.path.basename(path)))

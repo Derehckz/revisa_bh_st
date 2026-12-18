@@ -1,58 +1,10 @@
 """Proyección de estado canónico por boleta."""
 from __future__ import annotations
 
-import re
-import unicodedata
 from typing import Any
 
-def _norm(value: Any) -> str:
-    if value is None:
-        return ""
-    try:
-        if value != value:  # NaN
-            return ""
-    except Exception:
-        pass
-    text = str(value).strip()
-    if text.lower() in {"nan", "none", "nat"}:
-        return ""
-    return text
-
-
-def _normalizar_glosa(texto: object) -> str:
-    s = str(texto or "").strip().lower()
-    s = unicodedata.normalize("NFKD", s)
-    s = "".join(c for c in s if not unicodedata.combining(c))
-    s = re.sub(r"[^a-z0-9]+", " ", s)
-    return re.sub(r"\s+", " ", s).strip()
-
-
-def _normalizar_glosa_compacta(texto: object) -> str:
-    compact = _normalizar_glosa(texto).replace(" ", "")
-    return re.sub(r"20\d{2}$", "", compact)
-
-
-def _extraer_prefijo(glosa_compacta: str) -> tuple[str | None, str]:
-    for pref in ("ipst", "cftst"):
-        if glosa_compacta.startswith(pref):
-            return pref, glosa_compacta[len(pref):]
-    return None, glosa_compacta
-
-
-def _clasificar_coincidencia_glosa(glosa_excel: object, glosa_xml: object) -> str:
-    g_excel = _normalizar_glosa_compacta(glosa_excel)
-    g_xml = _normalizar_glosa_compacta(glosa_xml)
-    if not g_xml:
-        return "exacta"
-    if g_excel == g_xml:
-        return "exacta"
-    pref_excel, body_excel = _extraer_prefijo(g_excel)
-    pref_xml, body_xml = _extraer_prefijo(g_xml)
-    if pref_excel and not pref_xml and body_excel == body_xml:
-        return "prefijo_omitido"
-    if pref_xml and not pref_excel and body_excel == body_xml:
-        return "prefijo_omitido"
-    return "distinta"
+from domain.cells import texto_celda as _norm
+from domain.glosa import clasificar_coincidencia as _clasificar_coincidencia_glosa
 
 
 def classify_recepcion_status(row: dict[str, Any]) -> tuple[str, str | None, str]:

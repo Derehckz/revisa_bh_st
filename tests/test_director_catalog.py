@@ -1,18 +1,8 @@
 """Catálogo DP por sede: overlay de Email_DP y normalización."""
 from __future__ import annotations
 
-import os
-import sys
-
-import pandas as pd
-
-_REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-_LIB = os.path.join(_REPO, "lib")
-for p in (_LIB, _REPO):
-    if p not in sys.path:
-        sys.path.insert(0, p)
-
 import director_catalog as cat
+import pandas as pd
 
 
 def test_canonical_sede_uppercases_valdivia():

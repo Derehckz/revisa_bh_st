@@ -4,39 +4,25 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from domain import money
+from domain.cells import texto_celda as _texto
+from domain.glosa import es_provisionado as _es_provisionado
+from domain.rut import con_guion as _rut_legible
+from domain.rut import normalizado_con_k as _rut_normalizado
+
 
 def format_monto_cl(valor: object) -> str:
-    try:
-        n = int(float(str(valor).replace(",", ".")))
-        return f"${n:,}".replace(",", ".")
-    except (TypeError, ValueError):
-        s = str(valor or "").strip()
-        return s if s else "N/A"
+    """'$206.000' para el docente; 'N/A' si no hay monto."""
+    return money.format_monto_cl(valor, vacio="N/A")
 
 
-def folio_desde_archivo(archivo: str) -> str:
-    base = str(archivo or "").rsplit(".", 1)[0]
-    m = re.search(r"[-_](\d+)$", base)
-    return m.group(1) if m else base
+folio_desde_archivo = money.folio_desde_archivo
 
 
 _MESES = (
     "enero", "febrero", "marzo", "abril", "mayo", "junio",
     "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre",
 )
-
-
-def _texto(valor: object) -> str:
-    """Celda vacía de Excel (NaN) → cadena vacía, nunca «nan»."""
-    if valor is None:
-        return ""
-    try:
-        if valor != valor:  # NaN
-            return ""
-    except Exception:
-        pass
-    texto = str(valor).strip()
-    return "" if texto.lower() in {"nan", "none", "nat"} else texto
 
 
 def _sin_tildes(texto: str) -> str:
@@ -52,17 +38,6 @@ def _mes_en_texto(texto: str) -> str:
         if mes in t:
             return mes
     return ""
-
-
-def _rut_normalizado(valor: object) -> str:
-    return re.sub(r"[^0-9K]", "", _texto(valor).upper()).lstrip("0")
-
-
-def _rut_legible(valor: object) -> str:
-    limpio = _rut_normalizado(valor)
-    if len(limpio) < 2:
-        return _texto(valor)
-    return f"{limpio[:-1]}-{limpio[-1]}"
 
 
 def _monto_a_numero(valor: object) -> float | None:
@@ -180,11 +155,6 @@ def resumen_diferencias(items: list[dict[str, str]]) -> str:
     if len(partes) == 1:
         return partes[0]
     return ", ".join(partes[:-1]) + " y " + partes[-1]
-
-
-def _es_provisionado(texto: object) -> bool:
-    t = str(texto or "").lower()
-    return any(p in t for p in ("provisionado", "provisonado", "provs"))
 
 
 def _institucion_corta(glosa: str) -> str:
@@ -407,3 +377,25 @@ def detalle_descartes_docente(
             )
         )
     return "\n".join(f"• {ln}" for ln in lines)
+
+
+def codigo_descarte(observacion: str | None) -> str | None:
+    """Motivo principal de ``Observacion_Descartes`` como código estable para la UI.
+
+    Reconoce las frases que arman ``detalle_descartes_docente`` y los motivos técnicos de
+    revisión; si se cambian esos textos, hay que revisar este orden.
+    """
+    d = str(observacion or "").strip().lower()
+    if not d:
+        return None
+    if "provisionado" in d or "glosa/provisión" in d or "glosa/provision" in d:
+        return "glosa_provisionado"
+    if "ya quedó asociada" in d or "ya asignada" in d or "otra solicitud" in d:
+        return "asignada_otra_solicitud"
+    if "monto" in d and ("distinto" in d or "pero esta solicitud" in d or "por $" in d):
+        return "monto_distinto"
+    if "razón social" in d or "rut receptor" in d or "razón" in d:
+        return "razon_social_distinta"
+    if "rut emisor" in d:
+        return "rut_emisor_distinto"
+    return "otro"

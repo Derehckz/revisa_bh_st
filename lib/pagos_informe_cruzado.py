@@ -8,6 +8,8 @@ from typing import Any
 import pandas as pd
 
 import config
+from domain import rut as domain_rut
+from domain.money import folio
 from stages.stage7.mail import normalizar_monto_liquido
 
 _SHEET_RESUMEN = ("Resumen Boletas", "Resumen de Boletas", "ResumenBoletas")
@@ -21,30 +23,11 @@ _TIPO_DOC_RATES: dict[str, set[float]] = {
 }
 
 
-def _normalize_rut(value: object) -> str:
-    raw = str(value or "").strip().upper().replace(".", "")
-    if not raw or raw.lower() == "nan":
-        return ""
-    raw = raw.replace(" ", "")
-    if "-" not in raw and len(raw) >= 2:
-        raw = f"{raw[:-1]}-{raw[-1]}"
-    if "-" in raw:
-        cuerpo, dv = raw.rsplit("-", 1)
-        cuerpo = cuerpo.lstrip("0") or "0"
-        raw = f"{cuerpo}-{dv}"
-    return raw
+_normalize_rut = domain_rut.clave_pago
 
 
 def _folio_norm(value: object) -> str:
-    if value is None or (isinstance(value, float) and pd.isna(value)):
-        return ""
-    texto = str(value).strip()
-    if not texto or texto.lower() in {"nan", "none"}:
-        return ""
-    try:
-        return str(int(float(texto)))
-    except (TypeError, ValueError):
-        return re.sub(r"\D", "", texto) or texto
+    return folio(value, conservar_texto=True)
 
 
 def _join_key(rut: object, boleta: object) -> str:

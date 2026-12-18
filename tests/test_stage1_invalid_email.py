@@ -1,17 +1,7 @@
 """Filas sin correo válido se detectan antes del envío (paso 1)."""
 from __future__ import annotations
 
-import os
-import sys
-
 import pandas as pd
-
-_REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-_LIB = os.path.join(_REPO, "lib")
-for p in (_LIB, _REPO):
-    if p not in sys.path:
-        sys.path.insert(0, p)
-
 import utils
 from stages.stage1.mail import filas_sin_correo_valido
 from stages.stage1.service import _confirm_envio_message

@@ -1,19 +1,13 @@
 import { X } from "lucide-react";
+import { downloadBlob, errorMessage } from "@/shared/api/client";
 import { useAppConfig } from "@/app/app-config";
 import { useBoletaDetail } from "@/shared/api/queries";
-import { toCurrency } from "@/shared/lib/utils";
+import { toCurrency } from "@/shared/lib/display-format";
 import { Badge } from "@/shared/ui/badge";
 import { Button } from "@/shared/ui/button";
 import { Skeleton } from "@/shared/ui/skeleton";
 import { useToast } from "@/shared/ui/toast";
-
-function estadoTone(estado: string | null | undefined): "success" | "warning" | "danger" | "default" {
-  const e = (estado || "").toUpperCase();
-  if (e === "RECIBIDO") return "success";
-  if (e.includes("ERROR")) return "warning";
-  if (e === "NO RECIBIDO") return "danger";
-  return "default";
-}
+import { statusTone } from "@/shared/lib/status-tone";
 
 export function BoletaDetailDrawer({
   open,
@@ -34,17 +28,12 @@ export function BoletaDetailDrawer({
 
   async function openFile(fileType: "xml" | "pdf") {
     if (!year || !month || !boletaId) return;
-    const endpoint = `${baseUrl}/period/${year}/${month}/boletas/${boletaId}/files/${fileType}`;
-    const response = await fetch(endpoint, {
-      headers: { "x-api-key": apiKey },
-    });
-    if (!response.ok) {
-      push(`No se pudo abrir ${fileType.toUpperCase()} (${response.status}).`, "error");
-      return;
+    const path = `/period/${year}/${month}/boletas/${boletaId}/files/${fileType}`;
+    try {
+      await downloadBlob(baseUrl, apiKey, path, { mode: "open" });
+    } catch (e) {
+      push(`No se pudo abrir ${fileType.toUpperCase()}: ${errorMessage(e)}`, "error");
     }
-    const blob = await response.blob();
-    const blobUrl = URL.createObjectURL(blob);
-    window.open(blobUrl, "_blank", "noopener,noreferrer");
   }
 
   if (!open) return null;
@@ -93,7 +82,7 @@ export function BoletaDetailDrawer({
                 <Row label="Monto" value={toCurrency(detail.data.boleta.monto_bruto)} />
                 <div className="flex items-center justify-between gap-2 pt-1">
                   <span className="text-muted-foreground">Estado</span>
-                  <Badge tone={estadoTone(detail.data.boleta.estado_recepcion)}>
+                  <Badge tone={statusTone(detail.data.boleta.estado_recepcion)}>
                     {detail.data.boleta.estado_recepcion || "—"}
                   </Badge>
                 </div>

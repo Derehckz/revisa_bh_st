@@ -1,17 +1,9 @@
 """Formato de presentación para UI."""
 from __future__ import annotations
 
-import os
-import sys
 import unittest
 
-_REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-_LIB = os.path.join(_REPO, "lib")
-for _p in (_LIB, _REPO):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
-
-import display_format as fmt  # noqa: E402
+import display_format as fmt
 
 
 class TestDisplayFormat(unittest.TestCase):

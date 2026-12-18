@@ -18,6 +18,8 @@ import pandas as pd
 
 import bh_excel_workbook
 import config
+from domain import rut as domain_rut
+from domain.money import cuenta_bancaria as _parse_cuenta
 
 # Columnas canónicas de la hoja Pagos (Abril 2026 como referencia).
 PAGOS_COLUMNS = [
@@ -123,42 +125,7 @@ def _parse_amount_miles(value: object) -> float | None:
         return None
 
 
-def _parse_cuenta(value: object) -> str:
-    if value is None or (isinstance(value, float) and pd.isna(value)):
-        return ""
-    if isinstance(value, int):
-        return str(value)
-    if isinstance(value, float):
-        # Evita 5.51E+10 en string; si perdió precisión ya no hay remedio.
-        if value.is_integer() or abs(value - round(value)) < 1e-6:
-            return str(int(round(value)))
-        # Notación científica leída como float
-        return f"{value:.0f}"
-    texto = str(value).strip()
-    if not texto or texto.lower() in {"nan", "none"}:
-        return ""
-    if re.fullmatch(r"\d+(\.0+)?", texto):
-        return texto.split(".")[0]
-    if re.search(r"[eE][+\-]?\d+", texto):
-        try:
-            return str(int(float(texto.replace(",", "."))))
-        except ValueError:
-            return texto
-    return re.sub(r"\D", "", texto) or texto
-
-
-def _normalize_rut(value: object) -> str:
-    raw = str(value or "").strip().upper().replace(".", "")
-    if not raw or raw.lower() == "nan":
-        return ""
-    raw = raw.replace(" ", "")
-    if "-" not in raw and len(raw) >= 2:
-        raw = f"{raw[:-1]}-{raw[-1]}"
-    if "-" in raw:
-        cuerpo, dv = raw.rsplit("-", 1)
-        cuerpo = cuerpo.lstrip("0") or "0"
-        raw = f"{cuerpo}-{dv}"
-    return raw
+_normalize_rut = domain_rut.clave_pago
 
 
 def _solicitud_path(year: int | str, month: str) -> str:
@@ -225,7 +192,12 @@ def dataframe_from_paste(text: str) -> pd.DataFrame:
             tables = pd.read_html(StringIO(raw))
             if tables:
                 df = tables[0]
-        except (ValueError, ImportError):
+        except ImportError as exc:
+            raise ValueError(
+                "Falta la dependencia lxml para leer tablas HTML; instale requirements.txt "
+                "o pegue la tabla como texto separado por tabulaciones."
+            ) from exc
+        except ValueError:
             df = None
 
     if df is None:

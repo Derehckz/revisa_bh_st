@@ -4,8 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pandas as pd
-
-from stage_operations import excel_avance
+from period_ops import excel_avance
 
 
 def test_excel_avance_reads_solicitud(tmp_path: Path, monkeypatch):
@@ -55,8 +54,8 @@ def test_excel_avance_reads_solicitud(tmp_path: Path, monkeypatch):
     with pd.ExcelWriter(xlsx, engine="openpyxl") as writer:
         df.to_excel(writer, sheet_name="Solicitud", index=False)
 
-    monkeypatch.setattr("stage_operations.config.RAIZ", str(tmp_path))
-    monkeypatch.setattr("stage_operations.get_bool_setting", lambda *a, **k: False)
+    monkeypatch.setattr("config.RAIZ", str(tmp_path))
+    monkeypatch.setattr("read_precedence.bd_manda", lambda: False)
     out = excel_avance(2026, "Julio")
 
     assert out["solicitud_exists"] is True
@@ -102,8 +101,8 @@ def test_excel_avance_marks_provisionado(tmp_path: Path, monkeypatch):
     with pd.ExcelWriter(month_dir / "Solicitud.xlsx", engine="openpyxl") as writer:
         df.to_excel(writer, sheet_name="Solicitud", index=False)
 
-    monkeypatch.setattr("stage_operations.config.RAIZ", str(tmp_path))
-    monkeypatch.setattr("stage_operations.get_bool_setting", lambda *a, **k: False)
+    monkeypatch.setattr("config.RAIZ", str(tmp_path))
+    monkeypatch.setattr("read_precedence.bd_manda", lambda: False)
     out = excel_avance(2026, "Agosto")
     assert out["total_rows"] == 2
     assert out["rows"][0]["provisionado"] is False
@@ -111,7 +110,7 @@ def test_excel_avance_marks_provisionado(tmp_path: Path, monkeypatch):
 
 
 def test_solicitud_field_reads_name_from_snapshot():
-    from stage_operations import _solicitud_field
+    from period_ops.avance import _solicitud_field
 
     sr = {"NAME": "Maass Olate,Fernando Ricardo", "SEDE": "LOS ANGELES", "Email_Docente": "a@b.cl"}
     assert _solicitud_field(sr, "NAME") == "Maass Olate,Fernando Ricardo"
@@ -137,13 +136,13 @@ def test_excel_avance_con_db_igual_lee_solicitud_local(tmp_path: Path, monkeypat
     with pd.ExcelWriter(month_dir / "Solicitud.xlsx", engine="openpyxl") as writer:
         df.to_excel(writer, sheet_name="Solicitud", index=False)
 
-    monkeypatch.setattr("stage_operations.config.RAIZ", str(tmp_path))
-    monkeypatch.setattr("stage_operations.get_bool_setting", lambda *a, **k: True)
+    monkeypatch.setattr("config.RAIZ", str(tmp_path))
+    monkeypatch.setattr("read_precedence.bd_manda", lambda: True)
 
     def _db_should_not_run(*_a, **_k):
         raise AssertionError("con Solicitud.xlsx local, Avance no debe leer la base")
 
-    monkeypatch.setattr("stage_operations._excel_avance_from_db", _db_should_not_run)
+    monkeypatch.setattr("period_ops.avance._excel_avance_from_db", _db_should_not_run)
     out = excel_avance(2026, "Diciembre")
     assert out["correo_solicitud"]["enviado"] == 1
     assert out["recepcion"]["pendiente"] == 1
@@ -221,8 +220,8 @@ def test_excel_avance_muestra_boletas_bajadas_antes_del_paso_3(tmp_path: Path, m
     with pd.ExcelWriter(month_dir / "Solicitud.xlsx", engine="openpyxl") as writer:
         df.to_excel(writer, sheet_name="Solicitud", index=False)
 
-    monkeypatch.setattr("stage_operations.config.RAIZ", str(tmp_path))
-    monkeypatch.setattr("stage_operations.get_bool_setting", lambda *a, **k: True)
+    monkeypatch.setattr("config.RAIZ", str(tmp_path))
+    monkeypatch.setattr("read_precedence.bd_manda", lambda: True)
     out = excel_avance(2026, "Diciembre")
     assert out["recepcion"]["recibido"] == 1
     assert out["recepcion"]["recibido_con_error"] == 1
@@ -269,8 +268,8 @@ def test_excel_avance_cuenta_aviso_recepcion_como_recordatorio(tmp_path: Path, m
         ]
     )
     df.to_excel(month_dir / "Solicitud.xlsx", index=False)
-    monkeypatch.setattr("stage_operations.config.RAIZ", str(tmp_path))
-    monkeypatch.setattr("stage_operations.get_bool_setting", lambda *a, **k: False)
+    monkeypatch.setattr("config.RAIZ", str(tmp_path))
+    monkeypatch.setattr("read_precedence.bd_manda", lambda: False)
     out = excel_avance(2026, "Diciembre")
     assert out["correo_recepcion"]["confirmacion"] == 1
     assert out["correo_recepcion"]["recordatorio"] == 1
@@ -281,8 +280,8 @@ def test_excel_avance_cuenta_aviso_recepcion_como_recordatorio(tmp_path: Path, m
 
 def test_excel_avance_missing_file(tmp_path: Path, monkeypatch):
     (tmp_path / "2026" / "Julio").mkdir(parents=True)
-    monkeypatch.setattr("stage_operations.config.RAIZ", str(tmp_path))
-    monkeypatch.setattr("stage_operations.get_bool_setting", lambda *a, **k: False)
+    monkeypatch.setattr("config.RAIZ", str(tmp_path))
+    monkeypatch.setattr("read_precedence.bd_manda", lambda: False)
     out = excel_avance(2026, "Julio")
     assert out["solicitud_exists"] is False
     assert out["total_rows"] == 0

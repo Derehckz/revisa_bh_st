@@ -7,8 +7,8 @@ from __future__ import annotations
 
 import os
 from zoneinfo import ZoneInfo
-from typing import List
 import settings
+from domain.periods import MESES
 
 
 def _required_setting(name: str) -> str:
@@ -29,10 +29,7 @@ CARPETA_BASE: str = RAIZ
 ZONA_HORARIA: ZoneInfo = ZoneInfo("America/Santiago")
 
 # Nombres de meses en español (para carpetas y mensajes)
-MESES_ES: List[str] = [
-    "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
-    "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"
-]
+MESES_ES: list[str] = list(MESES)
 
 # --- Envío de correos (script 1) ---
 ULT_FECHA_RECEPCION: str = _required_setting("BH_ULT_FECHA_RECEPCION")

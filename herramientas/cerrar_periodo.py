@@ -40,9 +40,14 @@ def main() -> int:
     p.add_argument("--start-from", type=int, default=2)
     p.add_argument("--end-at", type=int, default=10)
     p.add_argument("--skip-email", action="store_true", help="No ejecuta pasos 5 y 7")
-    p.add_argument("--send-email", action="store_true", help="Paso 5/7 con --send (correos reales)")
+    p.add_argument("--send-email", action="store_true", help="Pasos 5 y 7 con --send (correos reales); sin esto solo vista previa")
     p.add_argument("--fecha-pago", default=None, help="Obligatorio si --send-email y llega al paso 7")
     p.add_argument("--step8-dry-run", action="store_true", help="Paso 8 solo simulación")
+    p.add_argument(
+        "--step8-mover",
+        action="store_true",
+        help="Paso 8 mueve los archivos en vez de copiarlos (por defecto copia)",
+    )
     p.add_argument(
         "--step8-map",
         default=None,
@@ -54,25 +59,31 @@ def main() -> int:
     if args.skip_email:
         steps = [s for s in steps if s not in (5, 7)]
 
+    vista_previa: list[int] = []
     for n in steps:
         extra: dict = {}
         if n == 2:
             extra = {"fecha_inicio": args.fecha_inicio, "fecha_fin": args.fecha_fin}
-        elif n == 5 and args.send_email:
-            # Paso 5: con --yes envía real (no tiene flag --send).
-            extra = {}
+        elif n == 5:
+            if args.send_email:
+                extra = {"send": True}
+            else:
+                vista_previa.append(n)
         elif n == 7 and args.send_email:
             if not args.fecha_pago:
                 print("ERROR: --fecha-pago requerido con --send-email en paso 7", file=sys.stderr)
                 return 2
             extra = {"send": True, "fecha_pago": args.fecha_pago}
+        elif n == 7:
+            vista_previa.append(n)
         elif n == 8:
             map_path = args.step8_map or os.path.join(
                 config.RAIZ, str(args.year), args.month, "map_ip_cft.csv"
             )
-            extra = {"no_interactive": True, "mover": True}
+            extra = {"no_interactive": True, "mover": bool(args.step8_mover)}
             if args.step8_dry_run:
                 extra["dry_run"] = True
+                vista_previa.append(n)
             if os.path.isfile(map_path):
                 extra["map_csv"] = map_path
             else:
@@ -91,7 +102,14 @@ def main() -> int:
             print(f"ERROR paso {n} terminó con código {rc}", file=sys.stderr)
             return rc
 
-    print("\nCierre de período completado sin errores de proceso.\n")
+    if vista_previa:
+        pasos = ", ".join(str(n) for n in vista_previa)
+        print(
+            f"\nPasos {steps[0]}–{steps[-1]} terminaron sin errores, pero {pasos} corrieron solo como "
+            "vista previa (sin correos ni archivos definitivos). El período no queda cerrado.\n"
+        )
+    else:
+        print(f"\nPasos {steps[0]}–{steps[-1]} terminaron sin errores de proceso.\n")
     return 0
 
 

@@ -1,7 +1,6 @@
 import json
 
 import numpy as np
-
 from interaction.session_bus import SessionBus, json_safe
 
 

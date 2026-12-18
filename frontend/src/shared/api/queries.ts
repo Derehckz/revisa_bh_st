@@ -23,10 +23,8 @@ import type {
   PagosReportResponse,
   PeriodBackfillResponse,
   MonthlyChecklistResponse,
-  MaestroValidationResponse,
   AuditEvent,
   DbBackupItem,
-  InboxGapsResponse,
   PeriodInsightsResponse,
   PeriodSummary,
   PeriodSetupResponse,
@@ -43,7 +41,6 @@ import type {
   RunsResponse,
   StagesListResponse,
   Step0OptionsResponse,
-  SyncStatus,
   YearStatsResponse,
 } from "@/shared/api/types";
 import { apiGet, apiPost, apiRequest, apiUpload } from "@/shared/api/client";
@@ -91,6 +88,8 @@ export function usePeriodInsights(baseUrl: string, apiKey: string, year?: number
   });
 }
 
+export type BoletaSortKey = "id" | "emplid" | "docente_nombre" | "estado_recepcion" | "monto_bruto";
+
 export function useBoletas(
   baseUrl: string,
   apiKey: string,
@@ -99,31 +98,31 @@ export function useBoletas(
     month?: string;
     estado?: string;
     q?: string;
+    xml?: "con" | "sin";
+    montoMin?: string;
+    montoMax?: string;
+    sort?: BoletaSortKey;
+    dir?: "asc" | "desc";
     page: number;
     pageSize: number;
     enabled?: boolean;
   }
 ) {
-  const { year, month, estado, q, page, pageSize, enabled = true } = params;
+  const { year, month, estado, q, xml, montoMin, montoMax, sort, dir, page, pageSize, enabled = true } = params;
   return useQuery({
-    queryKey: ["boletas", baseUrl, apiKey, year, month, estado, q, page, pageSize],
+    queryKey: ["boletas", baseUrl, apiKey, year, month, estado, q, xml, montoMin, montoMax, sort, dir, page, pageSize],
     enabled: Boolean(enabled && year && month),
     refetchInterval: 15_000,
     queryFn: () => {
-      const offset = (page - 1) * pageSize;
-      if (q && q.trim().length >= 2) {
-        return apiGet<PaginatedBoletas>(
-          baseUrl,
-          apiKey,
-          `/period/${year}/${month}/search/boletas?q=${encodeURIComponent(q.trim())}&limit=${pageSize}&offset=${offset}`
-        );
-      }
-      const estadoPart = estado ? `&estado=${encodeURIComponent(estado)}` : "";
-      return apiGet<PaginatedBoletas>(
-        baseUrl,
-        apiKey,
-        `/period/${year}/${month}/boletas?limit=${pageSize}&offset=${offset}${estadoPart}`
-      );
+      const search = new URLSearchParams({ limit: String(pageSize), offset: String((page - 1) * pageSize) });
+      if (estado) search.set("estado", estado);
+      if (q && q.trim().length >= 2) search.set("q", q.trim());
+      if (xml) search.set("xml", xml);
+      if (montoMin) search.set("monto_min", montoMin);
+      if (montoMax) search.set("monto_max", montoMax);
+      if (sort && sort !== "id") search.set("sort", sort);
+      if (dir === "desc") search.set("dir", dir);
+      return apiGet<PaginatedBoletas>(baseUrl, apiKey, `/period/${year}/${month}/boletas?${search.toString()}`);
     },
   });
 }
@@ -408,11 +407,6 @@ export function useStageOptions(
   });
 }
 
-/** @deprecated Use useStageOptions(baseUrl, apiKey, 0, year, month) */
-export function useStep0Options(baseUrl: string, apiKey: string, year?: number, month?: string) {
-  return useStageOptions(baseUrl, apiKey, 0, year, month);
-}
-
 export function usePeriodOverview(baseUrl: string, apiKey: string, year?: number, month?: string) {
   return useQuery({
     queryKey: ["period-overview", baseUrl, apiKey, year, month],
@@ -486,31 +480,6 @@ export function useMonthlyChecklist(baseUrl: string, apiKey: string, year?: numb
   });
 }
 
-export function useValidateMaestro(
-  baseUrl: string,
-  apiKey: string,
-  year?: number,
-  month?: string,
-  filename?: string
-) {
-  return useQuery({
-    queryKey: ["validate-maestro", baseUrl, apiKey, year, month, filename],
-    enabled: Boolean(year && month && filename),
-    queryFn: () => {
-      const qs = new URLSearchParams({
-        year: String(year),
-        month: month || "",
-        filename: filename || "",
-      });
-      return apiGet<MaestroValidationResponse>(
-        baseUrl,
-        apiKey,
-        `/operations/period/validate-maestro?${qs.toString()}`
-      );
-    },
-  });
-}
-
 export function useClosePeriod(baseUrl: string, apiKey: string) {
   const qc = useQueryClient();
   return useMutation({
@@ -580,47 +549,6 @@ export function useAuditEvents(baseUrl: string, apiKey: string, year?: number, m
       if (year) qs.set("year", String(year));
       if (month) qs.set("month", month);
       return apiGet<{ events: AuditEvent[] }>(baseUrl, apiKey, `/audit/events?${qs.toString()}`);
-    },
-  });
-}
-
-/** On-demand: cruza Inbox Outlook vs carpeta para NO RECIBIDO (puede tardar). */
-export function useInboxGapsScan(baseUrl: string, apiKey: string) {
-  return useMutation({
-    mutationFn: (vars: {
-      year: number;
-      month: string;
-      fecha_inicio?: string;
-      fecha_fin?: string;
-    }) => {
-      const qs = new URLSearchParams({
-        year: String(vars.year),
-        month: vars.month,
-      });
-      if (vars.fecha_inicio) qs.set("fecha_inicio", vars.fecha_inicio);
-      if (vars.fecha_fin) qs.set("fecha_fin", vars.fecha_fin);
-      return apiGet<InboxGapsResponse>(
-        baseUrl,
-        apiKey,
-        `/operations/period/inbox-gaps?${qs.toString()}`
-      );
-    },
-  });
-}
-
-/** E11: re-sync Excel↔PG vía SyncProjector (refresh=true). */
-export function usePeriodSyncRefresh(baseUrl: string, apiKey: string) {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: ({ year, month }: { year: number; month: string }) =>
-      apiGet<SyncStatus & { ok?: boolean; periods_created?: number }>(
-        baseUrl,
-        apiKey,
-        `/operations/period/sync-status?year=${year}&month=${encodeURIComponent(month)}&refresh=true`
-      ),
-    onSuccess: (_data, vars) => {
-      void qc.invalidateQueries({ queryKey: ["period-overview", baseUrl, apiKey, vars.year, vars.month] });
-      void qc.invalidateQueries({ queryKey: ["summary", baseUrl, apiKey, vars.year, vars.month] });
     },
   });
 }

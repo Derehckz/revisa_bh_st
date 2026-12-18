@@ -35,8 +35,10 @@ function Test-PortListen([int]$PortNum) {
 }
 
 function Resolve-PythonExe {
-    # Prefer real install; WindowsApps stub often fails on double-click.
+    # El .venv del proyecto tiene las dependencias fijadas; después, una instalación real
+    # (el stub de WindowsApps suele fallar con doble clic).
     $candidates = @(
+        (Join-Path $Root ".venv\Scripts\python.exe"),
         (Join-Path $env:LOCALAPPDATA "Python\bin\python.exe"),
         (Join-Path $env:LOCALAPPDATA "Python\pythoncore-3.14-64\python.exe"),
         (Join-Path $env:LOCALAPPDATA "Programs\Python\Python314\python.exe"),

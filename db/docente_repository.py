@@ -1,7 +1,8 @@
 """Persistencia y sincronizacion de docentes."""
 from __future__ import annotations
 
-from typing import Optional
+import logging
+
 
 import pandas as pd
 from sqlalchemy import select
@@ -9,6 +10,8 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from db.models import Docente
 from db.session import SessionLocal
+
+_LOG = logging.getLogger(__name__)
 
 
 def _clean(value) -> str:
@@ -89,6 +92,7 @@ def sync_docentes_from_excel(path: str) -> dict:
                         stats["updated"] += 1
             session.commit()
     except SQLAlchemyError:
+        _LOG.exception("Error de base de datos en sync_docentes_from_excel")
         return stats
 
     return stats

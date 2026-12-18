@@ -61,7 +61,10 @@ class CLIAdapter(InteractionPort):
 
         if request.kind == InteractionKind.TEXT:
             default = str(request.default or "")
-            val = terminal_ui.prompt_required(request.message, default=default)
+            if (request.payload or {}).get("optional"):
+                val = terminal_ui.prompt_optional(request.message, default=default)
+            else:
+                val = terminal_ui.prompt_required(request.message, default=default)
             return PromptResponse(prompt_id=request.prompt_id, action="accept", value=val)
 
         if request.kind == InteractionKind.MAIL_REVIEW:

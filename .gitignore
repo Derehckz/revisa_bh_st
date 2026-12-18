@@ -82,3 +82,11 @@ revision_carpetas.xlsx
 Thumbs.db
 nul
 desktop.ini
+
+# --- Datos personales de docentes (se conservan en disco, nunca en git) ---
+BD-DOCENTES.xlsx
+PROVISIONADOS ACUMULADOS.xlsx
+
+# --- Salidas de tsc -b sobre vite.config.ts (Vite debe leer el .ts) ---
+frontend/vite.config.js
+frontend/vite.config.d.ts

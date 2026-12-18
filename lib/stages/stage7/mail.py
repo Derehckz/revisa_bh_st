@@ -2,103 +2,28 @@
 from __future__ import annotations
 
 import logging
-import re
 import time
 from typing import Any
 
-import pandas as pd
 
-import email_outbox
 import email_templates as templates
 import mail_ledger
-import idempotency_store
 import utils
 from interaction.exceptions import SessionCancelled
 from interaction.port import InteractionPort, PromptRequest
 from interaction.types import InteractionKind, SupervisionMode
 import bh_outlook_mail
+from db import email_repository
+from domain import money
 
 STAGE_ID = "script7.pago_send"
 EMAIL_COPIA = ""
 
 
-def normalizar_monto_liquido(valor):
-    """Convierte montos de hoja Pagos (escala Contabilidad) a pesos enteros para el correo.
-
-    Contabilidad envía en el mail/CSV valores como 108.000, 91.530, 542.4 o 339
-    (miles de pesos). En la hoja Pagos quedan como 108.0 / 91.53 / 542.4 / 339.
-    Regla: si |valor| < 1000 → ×1000; si ya es pesos (>=1000) se deja.
-    """
-    if pd.isna(valor):
-        return 0
-    if isinstance(valor, bool):
-        return int(valor)
-    if isinstance(valor, int):
-        if abs(valor) < 1000:
-            return int(valor * 1000)
-        return valor
-    if isinstance(valor, float):
-        if abs(valor) < 1000:
-            return int(round(valor * 1000))
-        return int(round(valor))
-
-    texto = str(valor).strip()
-    if not texto:
-        return 0
-    texto = texto.replace("$", "").replace(" ", "").replace("\u00a0", "")
-    texto = re.sub(r"[^\d,.\-]", "", texto)
-    if not texto or texto in {".", ",", "-", "-.", ".-"}:
-        return 0
-
-    # 1.234.567 o 108.000 (miles CL con puntos)
-    if "." in texto and "," not in texto:
-        partes = texto.split(".")
-        if len(partes) > 1 and all(p.isdigit() or (i == 0 and p.lstrip("-").isdigit()) for i, p in enumerate(partes)):
-            cuerpo0 = partes[0].lstrip("-")
-            if partes[0].startswith("-"):
-                sign = -1
-            else:
-                sign = 1
-            if all(len(p) == 3 for p in partes[1:]) and cuerpo0.isdigit():
-                try:
-                    return sign * int(cuerpo0 + "".join(partes[1:]))
-                except ValueError:
-                    pass
-    # 1.234,56 → CL
-    if "." in texto and "," in texto:
-        texto = texto.replace(".", "").replace(",", ".")
-    elif "," in texto:
-        partes = texto.split(",")
-        if len(partes) > 1 and all(p.isdigit() for p in partes) and all(len(p) == 3 for p in partes[1:]):
-            texto = "".join(partes)
-        else:
-            texto = texto.replace(",", ".")
-
-    try:
-        num = float(texto)
-    except (TypeError, ValueError):
-        return 0
-    if abs(num) < 1000:
-        return int(round(num * 1000))
-    return int(round(num))
+normalizar_monto_liquido = money.liquido_a_pesos
 
 
-def normalizar_nro_cuenta(valor):
-    if pd.isna(valor):
-        return ""
-    texto = str(valor).strip()
-    if not texto:
-        return ""
-    if texto.isdigit():
-        return texto
-    texto_sin_espacios = texto.replace(" ", "")
-    try:
-        numero = float(texto_sin_espacios.replace(",", "."))
-        if numero.is_integer():
-            return str(int(numero))
-    except (TypeError, ValueError):
-        pass
-    return texto
+normalizar_nro_cuenta = money.cuenta_para_clave
 
 
 def build_item_key(
@@ -114,6 +39,33 @@ def build_item_key(
     return (
         f"{mes_año_pago}|{rut}|{correo}|{codigo_origen}|{n_boleta}|{tipo_cuenta}|{nro_cuenta}|{monto}"
     ).lower()
+
+
+def codigo_origen_fila(fila) -> str:
+    return str(
+        fila.get(
+            "LOCATION",
+            fila.get("CODIGO", fila.get("INS", fila.get("Ubicación", ""))),
+        )
+    ).strip()
+
+
+def numero_boleta_fila(fila):
+    return fila.get("Boleta", fila.get("Número Boleta", ""))
+
+
+def item_key_desde_fila(fila, mes_año_pago: str) -> str:
+    """Clave de idempotencia de una fila de la hoja Pagos."""
+    return build_item_key(
+        mes_año_pago,
+        fila.get("ID", ""),
+        str(fila.get("MAIL", "")).strip(),
+        codigo_origen_fila(fila),
+        numero_boleta_fila(fila),
+        fila.get("FORMA PAGO", ""),
+        normalizar_nro_cuenta(fila.get("NªCUENTA", "")),
+        normalizar_monto_liquido(fila.get("LÍQUIDO", 0)),
+    )
 
 
 def _preview_payload(
@@ -180,19 +132,11 @@ def procesar_correos(
         banco = fila.get("BANCO", "")
         tipo_cuenta = fila.get("FORMA PAGO", "")
         nro_cuenta = normalizar_nro_cuenta(fila.get("NªCUENTA", ""))
-        n_boleta = fila.get("Boleta", fila.get("Número Boleta", ""))
-        codigo_origen = str(
-            fila.get(
-                "LOCATION",
-                fila.get("CODIGO", fila.get("INS", fila.get("Ubicación", ""))),
-            )
-        ).strip()
+        n_boleta = numero_boleta_fila(fila)
         monto = normalizar_monto_liquido(fila.get("LÍQUIDO", 0))
         monto_correo = f"${monto:,.0f}".replace(",", ".")
 
-        item_key = build_item_key(
-            mes_año_pago, rut, correo, codigo_origen, n_boleta, tipo_cuenta, nro_cuenta, monto
-        )
+        item_key = item_key_desde_fila(fila, mes_año_pago)
         if not force_resend and mail_ledger.was_sent(STAGE_ID, item_key):
             df.at[idx, "Correo Enviado"] = "⏭ Omitido por idempotencia"
             stats["skipped"] += 1
@@ -259,7 +203,7 @@ def procesar_correos(
             ob_id = mail_ledger.record_pending(
                 STAGE_ID,
                 item_key,
-                {"to": correo, "boleta": str(n_boleta), "monto": monto},
+                {"to": correo, "boleta": str(n_boleta), "monto": monto, "fecha_pago": fecha_pago},
             )
         try:
             if not bh_outlook_mail.send_html_mail_with_backoff(
@@ -278,10 +222,38 @@ def procesar_correos(
             df.at[idx, "Correo Enviado"] = "✅ Enviado"
             mail_ledger.mark_sent(STAGE_ID, item_key, details=f"boleta={n_boleta}")
             stats["sent"] += 1
+            _registrar_envio_pago(correo, asunto, mes_año_pago, rut, n_boleta, estado="ENVIADO")
             time.sleep(1)
         except Exception as e:
             mail_ledger.mark_outbox_failed(ob_id, str(e))
             df.at[idx, "Correo Enviado"] = f"❌ Error: {e}"
             stats["failed"] += 1
+            _registrar_envio_pago(
+                correo, asunto, mes_año_pago, rut, n_boleta, estado="ERROR", error_detalle=str(e)
+            )
 
     return stats
+
+
+def _registrar_envio_pago(correo, asunto, mes_año_pago, rut, n_boleta, *, estado, error_detalle=None) -> None:
+    from db.period_label import leer_etiqueta
+    from stages.stage7.payment_projection import buscar_boleta_pagada
+
+    try:
+        boleta_id = docente_id = None
+        periodo = leer_etiqueta(mes_año_pago)
+        if periodo is not None:
+            boleta_id, docente_id = buscar_boleta_pagada(periodo[0], periodo[1], rut, n_boleta)
+        email_repository.save_email_event(
+            tipo_envio="pago",
+            to_email=correo,
+            cc_email=EMAIL_COPIA or None,
+            subject=asunto,
+            estado=estado,
+            error_detalle=error_detalle,
+            periodo_label=mes_año_pago,
+            boleta_id=boleta_id,
+            docente_id=docente_id,
+        )
+    except Exception as exc:
+        logging.warning("No se registró en la base el correo de pago: %s", exc)

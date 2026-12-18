@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { downloadBlob, errorMessage } from "@/shared/api/client";
 import { useAppConfig } from "@/app/app-config";
 import {
   invalidatePeriodViews,
@@ -41,23 +42,24 @@ import { PeriodJobsList } from "./period-jobs-list";
 import { ExecutionHistoryPanel } from "./execution-history-panel";
 import { NextStepCard } from "./next-step-card";
 import { recommendForOperation } from "@/shared/lib/recommend-next-stage";
-import {
-  defaultOperationPeriodKey,
-  periodKey,
-  resolveOperationPeriod,
-} from "@/shared/lib/default-period";
+import { useSelectedPeriod } from "@/shared/hooks/use-selected-period";
 import { PeriodOperationProvider } from "./period-operation-context";
 import { PeriodOperationBanner } from "./period-operation-banner";
 import { StageHeaderBanner } from "./stage-header-banner";
 import { isPeriodClosed } from "@/shared/lib/period-operation-guard";
+import { MESES, periodoActual } from "@/shared/lib/months";
 
 export function OperacionPage() {
   const { baseUrl, apiKey } = useAppConfig();
   const queryClient = useQueryClient();
   const { push } = useToast();
   const periods = usePeriods(baseUrl, apiKey);
+  const {
+    selectedKey: selectedPeriodKey,
+    setSelectedKey: setSelectedPeriodKey,
+    selectedPeriod,
+  } = useSelectedPeriod(periods.data);
   const stagesQuery = usePipelineStages(baseUrl, apiKey);
-  const [selectedPeriodKey, setSelectedPeriodKey] = useState("");
   const [activeStage, setActiveStage] = useState(0);
   const [stage1RemindersOnly, setStage1RemindersOnly] = useState(false);
   const [activeTab, setActiveTab] = useState<OperacionTab>("ejecutar");
@@ -68,16 +70,12 @@ export function OperacionPage() {
   const [downloadDbPending, setDownloadDbPending] = useState(false);
   const prevJobStatusRef = useRef<OperationJob["status"] | null>(null);
 
-  const selectedPeriod = periods.data?.length
-    ? resolveOperationPeriod(periods.data, selectedPeriodKey)
-    : undefined;
 
   const jobs = useOperationJobs(baseUrl, apiKey, 50, selectedPeriod?.year, selectedPeriod?.month_name);
   const {
     selectedJob,
     setSelectedJob,
     logs,
-    setLogs,
     logsRef,
     selectJob,
     selectHistoryEntry,
@@ -85,7 +83,14 @@ export function OperacionPage() {
     refreshJob,
   } = useOperationJob(baseUrl, apiKey);
 
-  const historyRange = { year: 2026, fromMonth: "Enero", toMonth: "Mayo" };
+  const historyRange = useMemo(() => {
+    const actual = periodoActual();
+    return {
+      year: selectedPeriod?.year ?? actual.year,
+      fromMonth: MESES[0],
+      toMonth: selectedPeriod?.month_name ?? actual.month,
+    };
+  }, [selectedPeriod?.year, selectedPeriod?.month_name]);
   const executionHistory = useExecutionHistory(
     baseUrl,
     apiKey,
@@ -122,42 +127,19 @@ export function OperacionPage() {
     if (!selectedPeriod || !apiKey) return;
     setDownloadDbPending(true);
     try {
-      const url = `${baseUrl}/operations/period/export-db?year=${selectedPeriod.year}&month=${encodeURIComponent(selectedPeriod.month_name)}`;
-      const response = await fetch(url, {
-        headers: {
-          "x-api-key": apiKey,
-        },
-      });
-      if (!response.ok) {
-        throw new Error("No se pudo exportar Solicitud desde BD");
-      }
-      const blob = await response.blob();
-      const blobUrl = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = blobUrl;
-      a.download = `Solicitud_${selectedPeriod.year}_${selectedPeriod.month_name}.xlsx`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(blobUrl);
+      await downloadBlob(
+        baseUrl,
+        apiKey,
+        `/operations/period/export-db?year=${selectedPeriod.year}&month=${encodeURIComponent(selectedPeriod.month_name)}`,
+        { filename: `Solicitud_${selectedPeriod.year}_${selectedPeriod.month_name}.xlsx` }
+      );
       push("Exportación lista", "success");
     } catch (e) {
-      push(e instanceof Error ? e.message : "No se pudo descargar snapshot BD", "error");
+      push(`No se pudo exportar Solicitud desde BD: ${errorMessage(e)}`, "error");
     } finally {
       setDownloadDbPending(false);
     }
   }
-
-  useEffect(() => {
-    if (!periods.data?.length) return;
-    const exists = periods.data.some(
-      (p) => periodKey(p.year, p.month_name) === selectedPeriodKey
-    );
-    if (!selectedPeriodKey || !exists) {
-      const key = defaultOperationPeriodKey(periods.data);
-      if (key) setSelectedPeriodKey(key);
-    }
-  }, [periods.data, selectedPeriodKey]);
 
   useEffect(() => {
     if (stageOptions.data?.maestro_files?.length) setMaestroFile(stageOptions.data.maestro_files[0]);

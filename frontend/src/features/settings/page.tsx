@@ -20,6 +20,7 @@ import { ErrorState } from "@/shared/ui/error-state";
 import { Input } from "@/shared/ui/input";
 import { PageHeader } from "@/shared/ui/page-header";
 import { useToast } from "@/shared/ui/toast";
+import { periodoActual } from "@/shared/lib/months";
 
 export function SettingsPage() {
   const { baseUrl, apiKey, setBaseUrl, setApiKey, sameOrigin } = useAppConfig();
@@ -36,8 +37,8 @@ export function SettingsPage() {
   const dbBackups = useDbBackups(baseUrl, apiKey);
   const audit = useAuditEvents(baseUrl, apiKey);
   const [operator, setOperator] = useState("");
-  const [syncYear, setSyncYear] = useState(2026);
-  const [syncMonth, setSyncMonth] = useState("Julio");
+  const [syncYear, setSyncYear] = useState(() => periodoActual().year);
+  const [syncMonth, setSyncMonth] = useState(() => periodoActual().month);
 
   useEffect(() => {
     setOperator(getOperatorName());
@@ -227,7 +228,7 @@ export function SettingsPage() {
                   type="number"
                   className="w-24"
                   value={syncYear}
-                  onChange={(e) => setSyncYear(Number(e.target.value) || 2026)}
+                  onChange={(e) => setSyncYear(Number(e.target.value) || periodoActual().year)}
                 />
               </label>
               <label className="text-xs space-y-1">
@@ -236,7 +237,7 @@ export function SettingsPage() {
                   className="w-28"
                   value={syncMonth}
                   onChange={(e) => setSyncMonth(e.target.value)}
-                  placeholder="Julio"
+                  placeholder={periodoActual().month}
                 />
               </label>
               <Button

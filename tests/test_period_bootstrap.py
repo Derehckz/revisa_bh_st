@@ -1,21 +1,12 @@
 """Tests de onboarding: crear mes, upload y setup."""
 from __future__ import annotations
 
-import os
-import sys
 from unittest.mock import patch
 
+import config
+import period_bootstrap as pb
+import period_ops
 import pytest
-
-_REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-_LIB = os.path.join(_REPO, "lib")
-for _p in (_LIB, _REPO):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
-
-import config  # noqa: E402
-import period_bootstrap as pb  # noqa: E402
-import stage_operations  # noqa: E402
 
 
 @pytest.fixture()
@@ -201,7 +192,7 @@ def test_recommend_wait_for_boletas_after_step1():
             "checklist": [],
         },
     ]
-    rec = stage_operations.recommend_next_action(
+    rec = period_ops.recommend_next_action(
         stages,
         kpis={"solicitud_exists": True, "xml_files_in_month": 0, "no_recibidos": 0},
     )

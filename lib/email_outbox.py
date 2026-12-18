@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Optional
 
 import config
@@ -48,7 +48,7 @@ def _get_conn() -> sqlite3.Connection:
 
 def record_pending(stage: str, item_key: str, payload: Optional[dict[str, Any]] = None) -> int:
     """Inserta fila en estado pending. Devuelve el id de outbox."""
-    now = datetime.utcnow().isoformat()
+    now = datetime.now(UTC).isoformat()
     blob = json.dumps(payload, ensure_ascii=False) if payload is not None else None
     with _get_conn() as conn:
         cur = conn.execute(
@@ -62,7 +62,7 @@ def record_pending(stage: str, item_key: str, payload: Optional[dict[str, Any]] 
 
 
 def mark_sent(outbox_id: int) -> None:
-    now = datetime.utcnow().isoformat()
+    now = datetime.now(UTC).isoformat()
     with _get_conn() as conn:
         conn.execute(
             """
@@ -75,7 +75,7 @@ def mark_sent(outbox_id: int) -> None:
 
 
 def mark_failed(outbox_id: int, error: str) -> None:
-    now = datetime.utcnow().isoformat()
+    now = datetime.now(UTC).isoformat()
     with _get_conn() as conn:
         conn.execute(
             """
@@ -139,7 +139,7 @@ def fetch_pending_rows(*, limit: int = 50) -> list[dict[str, Any]]:
 
 def reopen_failed_as_pending(*, max_attempts: int = 5, limit: int = 200) -> int:
     """Pone filas failed elegibles en pending para un nuevo intento (p. ej. tras corregir Outlook)."""
-    now = datetime.utcnow().isoformat()
+    now = datetime.now(UTC).isoformat()
     with _get_conn() as conn:
         ids = [
             int(r[0])

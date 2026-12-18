@@ -1,51 +1,26 @@
 """Núcleo etapa 3 — validación recepción PDF/XML vs Solicitud."""
 from __future__ import annotations
 
+import math
 import os
 import re
-import sys
-import unicodedata
-import argparse
 import pandas as pd
 import xml.etree.ElementTree as ET
-from openpyxl import load_workbook
 import logging
 from datetime import datetime
-from rich.progress import Progress, BarColumn, TextColumn, TimeElapsedColumn
-from rich.table import Table
-from rich.panel import Panel
-from rich.text import Text
-from rich.logging import RichHandler
+
+import config
 import utils
-import schema_validator
-from db import boleta_repository, docente_repository, file_repository
-from db.key_builder import build_boleta_key
+from domain import glosa as domain_glosa
+from domain import rut as domain_rut
+from domain.cells import texto_celda
 from interaction.port import InteractionPort
 
-console = utils.console
-
-# Configuración global
-import config
 RAIZ = config.RAIZ
 PREFIJO = config.PREFIJO
 
-# Funciones para Rich UI
-
-def mostrar_progreso_rich(total):
-    """Inicia una barra de progreso Rich y devuelve (task_id, progress_obj)"""
-    progress = Progress(
-        TextColumn("[cyan]🔄 Procesando:"),
-        BarColumn(bar_width=None),
-        TextColumn("[progress.percentage]{task.percentage:>3.0f}%"),
-        TimeElapsedColumn(),
-        console=console,
-    )
-    task = progress.add_task("", total=total)
-    progress.start()
-    return task, progress
 
 def generar_reporte_texto(df):
-    from datetime import datetime
 
     total = len(df)
     recibidos = df['Estado_Recepcion'].fillna('').astype(str).str.strip().str.upper().isin(['RECIBIDO', 'RECIBIDO CON ERROR']).sum()
@@ -145,48 +120,6 @@ def generar_reporte_texto(df):
     return "\n".join(lineas)
 
 
-
-def imprimir_resumen_rich(df, revisados_inicio, revisados_final):
-    """Imprime un resumen final en consola usando tablas y paneles Rich"""
-    resumen = df.groupby(['Estado_Recepcion', 'Observaciones']).size().reset_index(name='Cantidad')
-    table = Table(show_lines=True)
-    table.add_column("Estado", justify="center", style="bold")
-    table.add_column("Observación", style="dim")
-    table.add_column("Cantidad", justify="right")
-
-    for _, fila in resumen.iterrows():
-        estado = fila['Estado_Recepcion']
-        observacion = fila['Observaciones']
-        cantidad = str(fila['Cantidad'])
-        style = (
-            "green" if estado == "RECIBIDO" else
-            "yellow" if estado == "RECIBIDO CON ERROR" else
-            "red"
-        )
-        table.add_row(estado, observacion, cantidad, style=style)
-
-    panel = Panel(table,
-                  title=f"Revisados inicio: {revisados_inicio} • final: {revisados_final}",
-                  border_style="magenta")
-    console.print(panel)
-
-def mostrar_porcentaje_recepcion(df, total):
-    recibidos = df['Estado_Recepcion'].fillna('').astype(str).str.strip().str.upper().isin(['RECIBIDO', 'RECIBIDO CON ERROR']).sum()
-    porcentaje = (recibidos / total) * 100 if total > 0 else 0
-
-    texto = Text()
-    texto.append(f"Recibidos: {recibidos} / {total}  ", style="bold green")
-    texto.append(f"({porcentaje:.2f}%)", style="bold yellow")
-
-    panel = Panel(
-        texto,
-        title="📊 Progreso de Recepción",
-        border_style="bright_blue",
-        expand=False
-    )
-    console.print(panel)
-
-
 # Funciones originales de extracción y comparación
 
 def extraer_datos_xml(ruta_xml):
@@ -222,52 +155,28 @@ def normalizar_rut_con_dv(rut):
 
 
 def separar_rut_dv(rut_completo):
-    rut = normalizar_rut_con_dv(rut_completo)
-    return rut[:-1], rut[-1:] if len(rut) > 1 else ('', '')
+    return domain_rut.separar(rut_completo)
+
+
+def monto_excel_fila(valor) -> float | None:
+    """CUS_TOT_HON como número; None si está vacío, es NaN o no es numérico."""
+    try:
+        monto = float(valor)
+    except (TypeError, ValueError):
+        return None
+    return None if math.isnan(monto) else monto
+
+
+def montos_coinciden(monto_excel: float | None, monto_xml: float | None, margen: float = 1) -> bool:
+    """Sin monto en la fila o en el XML nunca hay coincidencia."""
+    if monto_excel is None or monto_xml is None:
+        return False
+    return abs(monto_excel - monto_xml) <= margen
 
 
 def _rut_variantes_prefijo_archivo(rut_cualquier_formato: str) -> list[str]:
-    """Cuerpos numéricos posibles para prefijo bhe_<RUT>-NNN en disco.
-
-    Los archivos SII usan el RUT sin DV (ej. bhe_7819594-511). Si el Excel trae
-    EMPLID/RUT con DV (7819594-0), no debe buscarse bhe_78195940*.
-    """
-    raw = str(rut_cualquier_formato or "").strip().upper().replace(".", "").replace(" ", "")
-    if not raw:
-        return []
-    variantes: list[str] = []
-    if "-" in raw:
-        cuerpo = re.sub(r"\D", "", raw.split("-", 1)[0])
-        if cuerpo:
-            variantes.append(cuerpo)
-    d = utils.normalizar_rut_digits(raw)
-    if d:
-        variantes.append(d)
-        # Si vino solo dígitos con DV pegado (ej. 78195940), ofrecer cuerpo sin DV.
-        if "-" not in raw and len(d) >= 8:
-            variantes.append(d[:-1])
-    out: list[str] = []
-    for v in variantes:
-        if not v:
-            continue
-        stripped = v.lstrip("0") or "0"
-        for cand in (v, stripped):
-            if cand not in out:
-                out.append(cand)
-    return out
-
-
-def archivos_relacionados(ruta_carpeta, rut_normalizado):
-    archivos = os.listdir(ruta_carpeta)
-    alts = "|".join(re.escape(v) for v in _rut_variantes_prefijo_archivo(rut_normalizado))
-    if not alts:
-        alts = re.escape(str(rut_normalizado))
-    patron = re.compile(rf"^{PREFIJO}(?:{alts})[-_\d]*\.(pdf|xml)$", re.IGNORECASE)
-    pdfs, xmls = [], []
-    for f in archivos:
-        if patron.match(f):
-            (pdfs if f.lower().endswith('.pdf') else xmls).append(f)
-    return pdfs, xmls
+    """Cuerpos posibles para el prefijo bhe_<RUT>-NNN en disco (ver `domain.rut`)."""
+    return domain_rut.variantes_prefijo_archivo(rut_cualquier_formato)
 
 
 def comparar_datos(excel_fila, datos_xml):
@@ -281,12 +190,9 @@ def comparar_datos(excel_fila, datos_xml):
     if separar_rut_dv(rut_receptor)[0] != separar_rut_dv(rut_razon)[0]:
         obs.append(f"rutReceptor XML ({rut_receptor}) distinto a RUT RAZON Excel ({excel_fila.get('RUT RAZON')})")
 
-    try:
-        monto_excel = float(excel_fila.get('CUS_TOT_HON', 0))
-    except (TypeError, ValueError):
-        monto_excel = 0
+    monto_excel = monto_excel_fila(excel_fila.get('CUS_TOT_HON'))
     monto_xml = datos_xml.get('totalHonorarios')
-    if monto_xml is None or abs(monto_excel - monto_xml) > 1:
+    if not montos_coinciden(monto_excel, monto_xml):
         obs.append(f"totalHonorarios XML ({monto_xml}) distinto a CUS_TOT_HON Excel ({monto_excel})")
 
     glosa_xml = datos_xml.get("descripcionLinea", "")
@@ -295,49 +201,6 @@ def comparar_datos(excel_fila, datos_xml):
 
     return obs
 
-def cargar_xmls_por_rut(ruta_carpeta):
-    xmls = [f for f in os.listdir(ruta_carpeta) if f.lower().endswith('.xml') and f.startswith(PREFIJO)]
-    dct = {}
-    for archivo in xmls:
-        datos = extraer_datos_xml(os.path.join(ruta_carpeta, archivo))
-        if 'error' in datos: continue
-        key = (normalizar_rut_con_dv(datos['rutEmisor']), normalizar_rut_con_dv(datos['rutReceptor']+datos['dvReceptor']))
-        dct[key] = datos
-    return dct
-
-def obtener_pdfs_con_monto_esperado(ruta_carpeta, rut_normalizado, monto_esperado, xml_usados=None, margen=1):
-    archivos = os.listdir(ruta_carpeta)
-    pdfs_validos = []
-    for f in archivos:
-        if not f.lower().endswith('.pdf'):
-            continue
-        # Solo archivos que empiecen con el prefijo + rut
-        lowf = f.lower()
-        if not any(lowf.startswith((PREFIJO + v).lower()) for v in _rut_variantes_prefijo_archivo(rut_normalizado)):
-            continue
-        # Sufijo tras el RUT: tomar parte tras última coincidencia de prefijo+rut
-        sufijo_part = lowf
-        for v in _rut_variantes_prefijo_archivo(rut_normalizado):
-            pref = (PREFIJO + v).lower()
-            if lowf.startswith(pref):
-                sufijo_part = lowf[len(pref) :]
-                break
-        sufijo = sufijo_part.split(".")[0].strip("-_")
-        if not sufijo.isdigit():
-            continue
-        base_xml = f[:-4] + '.xml'
-        ruta_xml = os.path.join(ruta_carpeta, base_xml)
-        if not os.path.isfile(ruta_xml):
-            continue
-        if xml_usados and base_xml in xml_usados:
-            continue
-        datos_xml = extraer_datos_xml(ruta_xml)
-        if 'error' in datos_xml:
-            continue
-        monto_xml = datos_xml.get('totalHonorarios')
-        if monto_xml is not None and abs(monto_xml - monto_esperado) <= margen:
-            pdfs_validos.append(f)
-    return pdfs_validos
 
 def extraer_sufijo_archivo(nombre_archivo):
     # Extrae el sufijo numérico del archivo, ej: "bhe_6717063-118.pdf" / "bhe_6717063_118.xml"
@@ -347,79 +210,13 @@ def extraer_sufijo_archivo(nombre_archivo):
         return m.group(1)
     return None
 
-def es_provisionado(texto):
-    texto = str(texto).lower()
-    patrones = ["provisionado", "provisonado", "provs"]
-    return any(p in texto for p in patrones)
 
-
-def normalizar_glosa(texto: object) -> str:
-    """Comparación estricta de glosa (ignora formato, no contenido)."""
-    s = str(texto or "").strip().lower()
-    s = unicodedata.normalize("NFKD", s)
-    s = "".join(c for c in s if not unicodedata.combining(c))
-    # Unifica separadores de formato (guiones, comas, puntos, etc.) para evitar
-    # falsos negativos por variaciones del SII: "IST2588-JULIO" vs "IST2588 - JULIO".
-    # No altera palabras/meses, por lo que JUNIO vs JULIO sigue detectándose.
-    s = re.sub(r"[^a-z0-9]+", " ", s)
-    s = re.sub(r"\s+", " ", s).strip()
-    return s
-
-
-def normalizar_glosa_compacta(texto: object) -> str:
-    """
-    Glosa sin espacios ni año opcional al final.
-    Tolera: 'FDI CST2588' vs 'FDICST2588', 'IST 2588' vs 'IST2588', 'JULIO 2026' vs 'JULIO'.
-    """
-    compact = normalizar_glosa(texto).replace(" ", "")
-    return re.sub(r"20\d{2}$", "", compact)
-
-
-def _extraer_prefijo_institucional(glosa_compacta: str) -> tuple[str | None, str]:
-    for pref in ("ipst", "cftst"):
-        if glosa_compacta.startswith(pref):
-            return pref, glosa_compacta[len(pref):]
-    return None, glosa_compacta
-
-
-def clasificar_coincidencia_glosa(glosa_excel: object, glosa_xml: object) -> str:
-    """
-    exacta                 -> mismo contenido normalizado compacto
-    prefijo_omitido        -> coincide salvo IPST/CFTST faltante en uno
-    distinta               -> contenido diferente (p.ej. JUNIO vs JULIO)
-    """
-    g_excel = normalizar_glosa_compacta(glosa_excel)
-    g_xml = normalizar_glosa_compacta(glosa_xml)
-    if not g_xml:
-        return "exacta"
-    if g_excel == g_xml:
-        return "exacta"
-
-    pref_excel, body_excel = _extraer_prefijo_institucional(g_excel)
-    pref_xml, body_xml = _extraer_prefijo_institucional(g_xml)
-    # Tolera prefijo IPST/CFTST omitido en XML, pero NO cambiado (IPST vs CFTST).
-    if pref_excel and not pref_xml and body_excel == body_xml:
-        return "prefijo_omitido"
-    if pref_xml and not pref_excel and body_excel == body_xml:
-        return "prefijo_omitido"
-    return "distinta"
-
-
-def glosas_coinciden(glosa_excel: object, glosa_xml: object) -> bool:
-    return clasificar_coincidencia_glosa(glosa_excel, glosa_xml) != "distinta"
-
-
-def _texto_celda(valor: object) -> str:
-    """Una celda vacía de Excel llega como NaN; no es el texto «nan»."""
-    if valor is None:
-        return ""
-    try:
-        if pd.isna(valor):
-            return ""
-    except (TypeError, ValueError):
-        pass
-    texto = str(valor).strip()
-    return "" if texto.lower() in {"nan", "none", "nat"} else texto
+es_provisionado = domain_glosa.es_provisionado
+normalizar_glosa = domain_glosa.normalizar
+normalizar_glosa_compacta = domain_glosa.normalizar_compacta
+clasificar_coincidencia_glosa = domain_glosa.clasificar_coincidencia
+glosas_coinciden = domain_glosa.coinciden
+_texto_celda = texto_celda
 
 
 def glosa_xml_de_fila(fila, ruta_carpeta: str | None = None) -> str:
@@ -480,10 +277,6 @@ def _registrar_descarte(descartes: list[str], archivo: str, motivo: str) -> None
     descartes.append(f"{archivo}: {motivo}")
 
 
-def _formatear_descartes(descartes: list[str]) -> str:
-    return "; ".join(descartes)
-
-
 def _observacion_sin_match(descartes: list[str], fila) -> str:
     from stages.docente_mensajes import observacion_principal_docente
 
@@ -500,7 +293,7 @@ def _formatear_descartes_docente(descartes: list[str], fila) -> str:
 def _ordenar_candidatos_xml_para_fila(
     xml_todos: list[str],
     variants_pref: list[str],
-    monto_excel: float,
+    monto_excel: float | None,
     rut_razon: str,
     ruta_carpeta: str,
 ) -> list[str]:
@@ -520,7 +313,7 @@ def _ordenar_candidatos_xml_para_fila(
             datos_xml = extraer_datos_xml(os.path.join(ruta_carpeta, archivo_xml))
             if "error" not in datos_xml:
                 monto_xml = datos_xml.get("totalHonorarios")
-                if monto_xml is not None and abs(monto_excel - monto_xml) <= 1:
+                if montos_coinciden(monto_excel, monto_xml):
                     score += 100
                 rut_receptor_xml = normalizar_rut_con_dv(
                     datos_xml.get("rutReceptor", "") + datos_xml.get("dvReceptor", "")
@@ -581,7 +374,7 @@ def procesar_filas(df, ruta_carpeta, ui: InteractionPort) -> tuple[pd.DataFrame,
 
         rut_sin_dv = normalizar_rut_con_dv(fila['RUT_SIN_DV'])
         rut_razon = normalizar_rut_con_dv(fila['RUT RAZON'])
-        monto_excel = float(fila.get('CUS_TOT_HON', 0))
+        monto_excel = monto_excel_fila(fila.get('CUS_TOT_HON'))
         variants_pref = _rut_variantes_prefijo_archivo(fila['RUT_SIN_DV'])
         if 'EMPLID' in df.columns and fila.get('EMPLID') is not None and not pd.isna(fila.get('EMPLID')):
             variants_pref = list(
@@ -625,7 +418,7 @@ def procesar_filas(df, ruta_carpeta, ui: InteractionPort) -> tuple[pd.DataFrame,
                 continue
 
             monto_xml = datos_xml.get('totalHonorarios')
-            if monto_xml is None or abs(monto_excel - monto_xml) > 1:
+            if not montos_coinciden(monto_excel, monto_xml):
                 _registrar_descarte(
                     descartes,
                     archivo_xml,

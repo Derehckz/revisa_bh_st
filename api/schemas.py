@@ -1,7 +1,7 @@
 """Contratos Pydantic para respuestas de la API."""
 from __future__ import annotations
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class HealthResponse(BaseModel):
@@ -346,6 +346,7 @@ class StageStartRequest(BaseModel):
     bd_file: str | None = None
     output_file: str | None = None
     csv_nuevos_docentes: str | None = None
+    confirm_overwrite_sent: bool | None = None
     # Común / varios pasos
     strict: bool | None = None
     send: bool | None = None
@@ -390,3 +391,46 @@ class LocalOpenRequest(BaseModel):
 class CreatePeriodRequest(BaseModel):
     year: int
     month_name: str
+
+
+class BackfillRequest(BaseModel):
+    year: int = Field(ge=2000, le=2100)
+    month: str | None = None
+    run_migrations: bool = True
+
+
+class PeriodCloseRequest(BaseModel):
+    year: int = Field(ge=2000, le=2100)
+    month: str
+    force: bool = False
+    operator: str | None = None
+
+
+class PeriodReopenRequest(BaseModel):
+    year: int = Field(ge=2000, le=2100)
+    month: str
+    operator: str | None = None
+
+
+class ContabilidadValidateRequest(BaseModel):
+    year: int = Field(ge=2000, le=2100)
+    month: str
+    status: str
+    notes: str | None = None
+    operator: str | None = None
+
+
+class PeriodVerifyRequest(BaseModel):
+    year: int = Field(ge=2000, le=2100)
+    month: str = Field(min_length=1)
+    run_migrations: bool = True
+    run_consistency: bool = True
+    consistency_limit: int = 20
+
+
+class ConsistencyCheckRequest(BaseModel):
+    limit: int = 20
+
+
+class ServerRestartRequest(BaseModel):
+    port: int = 8000

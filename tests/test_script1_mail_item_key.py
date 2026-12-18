@@ -1,18 +1,9 @@
 """Clave de idempotencia etapa 1: IP/CFT y filas provisionadas distintas."""
 from __future__ import annotations
 
-import os
-import sys
-
-_REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-_LIB = os.path.join(_REPO, "lib")
-for p in (_LIB, _REPO):
-    if p not in sys.path:
-        sys.path.insert(0, p)
-
-from stages.stage1.mail import build_mail_item_key, es_glosa_provisionado
-from outbox_com_dispatch import _parse_script1_parts, _script1_find_idx
 import pandas as pd
+from outbox_com_dispatch import _parse_script1_parts, _script1_find_idx
+from stages.stage1.mail import build_mail_item_key, es_glosa_provisionado
 
 
 def test_item_key_differs_by_rut_razon_same_email():

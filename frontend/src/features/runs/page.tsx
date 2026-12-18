@@ -12,6 +12,7 @@ import { ErrorState } from "@/shared/ui/error-state";
 import { Input } from "@/shared/ui/input";
 import { PageHeader } from "@/shared/ui/page-header";
 import { Skeleton } from "@/shared/ui/skeleton";
+import { statusTone } from "@/shared/lib/status-tone";
 
 export function RunsPage() {
   const { baseUrl, apiKey } = useAppConfig();
@@ -103,7 +104,7 @@ export function RunsPage() {
                     <p className="text-xs text-muted-foreground">{run.period_label || "Sin período"}</p>
                   </div>
                   <div className="flex items-center gap-2">
-                    <Badge tone={run.status === "OK" ? "success" : run.status === "ERROR" ? "danger" : "default"}>
+                    <Badge tone={statusTone(run.status)}>
                       {run.status}
                     </Badge>
                     <Button

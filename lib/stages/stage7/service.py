@@ -1,16 +1,17 @@
 """Etapa 7 — correos de pago (CLI + web)."""
 from __future__ import annotations
 
-import logging
+import contextlib
+
 import os
 
 import pandas as pd
 
 import config
-import schema_validator
 import utils
 from interaction.exceptions import SessionCancelled
 from interaction.port import InteractionPort
+from stages.session_log import log_de_etapa
 from outlook_utils import conectar_outlook_app
 import bh_excel_workbook
 from stages.context import Stage7Context
@@ -26,10 +27,15 @@ def _guardar_pagos(ruta_excel: str, df) -> bool:
 
 
 class Stage7Service:
-    def run(
+    def run(self, ctx: Stage7Context, ui: InteractionPort, **kwargs) -> dict:
+        with contextlib.ExitStack() as pila:
+            return self._run(ctx, ui, pila, **kwargs)
+
+    def _run(
         self,
         ctx: Stage7Context,
         ui: InteractionPort,
+        pila: contextlib.ExitStack,
         *,
         dispatch_outbox: dict[int, int] | None = None,
         dispatch_only_indices: set[int] | None = None,
@@ -51,7 +57,7 @@ class Stage7Service:
 
         ruta_logs = os.path.join(ruta_mes, LOG_FOLDER_NAME)
         os.makedirs(ruta_logs, exist_ok=True)
-        utils.configurar_logging(os.path.join(ruta_logs, "envio_pagos.log"))
+        pila.enter_context(log_de_etapa(os.path.join(ruta_logs, "envio_pagos.log"), consola=not ctx.supervised))
 
         if not confirm_unless_streamlined(
             ui,
@@ -119,23 +125,40 @@ class Stage7Service:
         except SessionCancelled:
             return {"ok": False, "cancelled": True}
 
-        if ctx.allow_send and _guardar_pagos(ruta_excel, df):
+        if not ctx.allow_send:
+            ui.emit("session.summary", {"ok": True, "stats": stats, "preview": True})
+            return {"ok": True, "stats": stats}
+
+        if _guardar_pagos(ruta_excel, df):
             ui.log("Hoja Pagos actualizada.", level="success")
+        else:
+            ui.log("No se pudo guardar la hoja Pagos.", level="error")
 
         try:
             from stages.stage7.payment_projection import project_pagos_dataframe
             import period_snapshots
 
-            proj = project_pagos_dataframe(year=año, month=mes, df=df)
+            proj = project_pagos_dataframe(
+                year=año,
+                month=mes,
+                df=df,
+                fecha_pago=fecha_pago,
+            )
             payload = period_snapshots.build_pagos_payload_from_df(
                 año, mes, df, source="stage7"
             )
             period_snapshots.save_pagos_snapshot(año, mes, payload, mark_frozen=False)
             ui.log(
-                f"Pagos proyectados a BD: {proj.get('updated', 0)} actualizada(s); "
+                f"Base de datos: {proj.get('updated', 0)} boleta(s) marcadas como pagadas; "
                 f"snapshot {payload.get('total_rows', 0)} fila(s).",
                 level="info",
             )
+            if proj.get("sin_boleta"):
+                ui.log(
+                    f"{proj['sin_boleta']} fila(s) de Pagos no calzan con ninguna boleta del mes "
+                    "(RUT o número de boleta distinto al recibido).",
+                    level="warning",
+                )
         except Exception as exc:
             ui.log(f"No se pudo proyectar pagos a BD: {exc}", level="warning")
 

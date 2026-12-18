@@ -2,7 +2,7 @@
 """Lista y muestra resúmenes JSON de corridas en `.state/runs/`."""
 from __future__ import annotations
 
-import _sys_path  # noqa: E402
+import _sys_path  # noqa: F401
 
 import argparse
 import glob

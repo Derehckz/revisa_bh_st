@@ -1,10 +1,9 @@
 """Unit tests for Outlook auto-launch helpers (no real COM)."""
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
-
 from outlook_utils import asegurar_outlook_abierto, conectar_outlook_app
 
 

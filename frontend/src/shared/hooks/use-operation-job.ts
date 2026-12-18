@@ -39,7 +39,7 @@ export function parseStepProgress(logs: string) {
 export function useOperationJob(baseUrl: string, apiKey: string) {
   const [selectedJob, setSelectedJob] = useState<OperationJob | null>(null);
   const [logs, setLogs] = useState("");
-  const logsRef = useRef<HTMLDivElement | null>(null);
+  const logsRef = useRef<HTMLDivElement>(null);
 
   const refreshJob = useCallback(
     async (jobId: string) => {

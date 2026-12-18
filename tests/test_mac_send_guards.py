@@ -1,22 +1,15 @@
 """Guardas de envío y revisión en el paso a macOS."""
 from __future__ import annotations
 
-import importlib.util
 from pathlib import Path
-
-import pytest
 
 import bh_outlook_mail
 import outlook_mac
+import pytest
+
+_REPO = Path(__file__).resolve().parents[1]
 
 
-def _load(name: str, rel: str):
-    path = Path(__file__).resolve().parents[1] / rel
-    spec = importlib.util.spec_from_file_location(name, path)
-    mod = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(mod)
-    return mod
 
 
 def test_connect_mac_exige_cuenta_visible(monkeypatch):
@@ -64,8 +57,9 @@ def test_mac_no_reintenta_si_el_correo_ya_esta_en_enviados(monkeypatch):
 
 
 def test_location_508_punto_cero():
-    informe = _load("informe6", "etapas/6.-Informe_final_boletas.py")
-    agrupa = _load("agrupa9", "etapas/9.-agrupa_por_docente.py")
+    from stages.stage6 import core as informe
+    from stages.stage9 import core as agrupa
+
     assert informe.obtener_ins(508.0) == "IPS"
     assert informe.obtener_nombre_sede("114.0") == "Matriz LL"
     assert agrupa.obtener_institucion("508.0") == "IP"
@@ -73,7 +67,6 @@ def test_location_508_punto_cero():
 
 
 def test_clave_despacho_pagos_usa_ubicacion_y_numero_boleta():
-    from outbox_com_dispatch import _build_script7_item_key
     from stages.stage7 import mail as mail7
 
     fila = {
@@ -85,7 +78,7 @@ def test_clave_despacho_pagos_usa_ubicacion_y_numero_boleta():
         "NªCUENTA": "123",
         "LÍQUIDO": 91530,
     }
-    built = _build_script7_item_key(fila, "Diciembre", "2026", mail7)
+    built = mail7.item_key_desde_fila(fila, "Diciembre 2026")
     expected = mail7.build_item_key(
         "Diciembre 2026",
         "11111111",

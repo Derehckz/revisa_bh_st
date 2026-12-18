@@ -1,13 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect } from "react";
 import { Link } from "react-router-dom";
 import { ArrowLeft } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useAppConfig } from "@/app/app-config";
 import { invalidatePeriodViews, usePeriods } from "@/shared/api/queries";
-import {
-  defaultOperationPeriodKey,
-  resolveOperationPeriod,
-} from "@/shared/lib/default-period";
+import { useSelectedPeriod } from "@/shared/hooks/use-selected-period";
 import { Select } from "@/shared/ui/select";
 import { ExcelAvancePanel } from "@/features/operacion/excel-avance-panel";
 
@@ -15,25 +12,12 @@ export function AvancePage() {
   const { baseUrl, apiKey } = useAppConfig();
   const queryClient = useQueryClient();
   const periods = usePeriods(baseUrl, apiKey);
-  const [selectedKey, setSelectedKey] = useState("");
+  const { selectedKey, setSelectedKey, selectedPeriod } = useSelectedPeriod(periods.data);
 
   useEffect(() => {
     invalidatePeriodViews(queryClient);
   }, [queryClient, baseUrl, apiKey]);
 
-  useEffect(() => {
-    if (!periods.data?.length) return;
-    setSelectedKey((prev) => {
-      const exists = periods.data!.some((p) => `${p.year}-${p.month_name}` === prev);
-      if (prev && exists) return prev;
-      return defaultOperationPeriodKey(periods.data!) || "";
-    });
-  }, [periods.data]);
-
-  const selectedPeriod = useMemo(
-    () => resolveOperationPeriod(periods.data ?? [], selectedKey),
-    [periods.data, selectedKey]
-  );
 
   return (
     <div className="flex min-h-[calc(100vh-3.5rem-1.5rem)] flex-col gap-3">

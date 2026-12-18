@@ -74,7 +74,8 @@ class AutoAdapter(InteractionPort):
             return PromptResponse(prompt_id=request.prompt_id, action="skip")
 
         if request.kind == InteractionKind.CONFIRM:
-            if auto_accept_confirm:
+            es_opcion = (request.payload or {}).get("purpose") == "option"
+            if auto_accept_confirm and not es_opcion:
                 return PromptResponse(prompt_id=request.prompt_id, action="accept")
             default = request.default == "accept"
             return PromptResponse(

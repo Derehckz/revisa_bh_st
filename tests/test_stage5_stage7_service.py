@@ -1,20 +1,11 @@
 """Etapa 5/7 — servicios y per_mail sin Outlook ni envío."""
 from __future__ import annotations
 
-import os
-import sys
+import contextlib
 import unittest
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
-
-_REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-_LIB = os.path.join(_REPO, "lib")
-for _p in (_REPO, _LIB):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
-
-
 from interaction.auto_adapter import AutoAdapter
 from interaction.types import SupervisionMode
 from stages.context import Stage5Context, Stage7Context
@@ -256,7 +247,7 @@ class TestStage7Mail(unittest.TestCase):
             auto_accept_mail=True,
         )
         with (
-            patch("stages.stage7.mail.idempotency_store.was_success", return_value=False),
+            patch("idempotency_store.was_success", return_value=False),
             patch.object(mail7.bh_outlook_mail, "send_html_mail_with_backoff") as send,
         ):
             mail7.procesar_correos(
@@ -296,7 +287,7 @@ class TestStage7Mail(unittest.TestCase):
             auto_accept_mail=True,
         )
         with (
-            patch("stages.stage7.mail.idempotency_store.was_success", return_value=False),
+            patch("idempotency_store.was_success", return_value=False),
             patch.object(mail7.bh_outlook_mail, "send_html_mail_with_backoff") as send,
         ):
             stats = mail7.procesar_correos(
@@ -368,10 +359,11 @@ class TestStageContexts(unittest.TestCase):
             patch("stages.stage5.service.pd.read_excel", return_value=df),
             patch("stages.stage5.service.mail_ops.procesar_correos", return_value={"sent": 0}) as proc,
             patch("stages.stage5.service.utils.is_non_interactive", return_value=False),
-            patch("stages.stage5.service.utils.configurar_logging"),
+            patch("stages.stage5.service.log_de_etapa", side_effect=lambda *_a, **_k: contextlib.nullcontext()),
             patch("stages.stage5.service.os.makedirs"),
             patch("stages.stage5.service.conectar_outlook_app", return_value=MagicMock()),
             patch("stages.stage5.service.bh_excel_workbook.replace_sheet_atomically", return_value=True),
+            patch("stages.stage5.service.project_dataframe", return_value={}),
         ):
             xls_cls.return_value.sheet_names = ["Solicitud"]
             ui_yes = _UI(True)

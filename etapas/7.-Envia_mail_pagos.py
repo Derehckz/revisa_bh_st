@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """Entrypoint CLI etapa 7 — delega en stages.stage7 (misma lógica que web)."""
-import _sys_path  # noqa: E402
+import _sys_path  # noqa: F401
 import argparse
+import sys
 
 import utils
 from interaction.auto_adapter import AutoAdapter
 from interaction.cli_adapter import CLIAdapter
 from stages.context import Stage7Context
+from stages.exit_codes import exit_code
 from stages.stage7.service import Stage7Service
 
 
-def main(args=None):
+def main(args=None) -> int:
     if args is None:
         args = argparse.Namespace(
             force_resend=False,
@@ -23,12 +25,7 @@ def main(args=None):
     utils.apply_non_interactive_from_args(args)
     ctx = Stage7Context.from_args(args)
     ui = AutoAdapter.from_args(args) if utils.is_non_interactive() else CLIAdapter()
-    return Stage7Service().run(
-        ctx,
-        ui,
-        dispatch_outbox=getattr(args, "dispatch_outbox", None),
-        dispatch_only_indices=getattr(args, "dispatch_only_indices", None),
-    )
+    return exit_code(Stage7Service().run(ctx, ui))
 
 
 if __name__ == "__main__":
@@ -53,4 +50,4 @@ if __name__ == "__main__":
     )
     utils.register_non_interactive_cli(parser, with_send=True)
     utils.register_period_args(parser)
-    main(parser.parse_args())
+    sys.exit(main(parser.parse_args()))

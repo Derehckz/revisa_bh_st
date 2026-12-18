@@ -1,53 +1,24 @@
 """Regresión: glosa estricta y sync de marcas de correo recepción."""
 from __future__ import annotations
 
-import os
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-_REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-_LIB = os.path.join(_REPO, "lib")
-for _p in (_LIB, _REPO):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
-
-import pandas as pd  # noqa: E402
-import mail_ledger  # noqa: E402
-from interaction.auto_adapter import AutoAdapter  # noqa: E402
-from stages.recepcion_sync import sync_correo_recepcion_after_revision  # noqa: E402
-from stages.stage3.revision_core import glosas_coinciden, procesar_filas  # noqa: E402
-from stages.stage5 import mail as mail_ops  # noqa: E402
-
-
-def _minimal_xml(path: Path, *, rut: str, dv: str, receptor: str, total: int, glosa: str, folio: int) -> None:
-    path.write_text(
-        f"""<?xml version="1.0" encoding="ISO-8859-1"?>
-<Documento>
-  <rutEmisor>{rut}</rutEmisor>
-  <dvEmisor>{dv}</dvEmisor>
-  <rutReceptor>{receptor}</rutReceptor>
-  <dvReceptor>6</dvReceptor>
-  <totalHonorarios>{total}</totalHonorarios>
-  <liquidoHonorarios>{total}</liquidoHonorarios>
-  <impuestoHonorarios>0</impuestoHonorarios>
-  <numeroBoleta>{folio}</numeroBoleta>
-  <Descripcion>
-    <numeroLinea>1</numeroLinea>
-    <descripcionLinea>{glosa}</descripcionLinea>
-  </Descripcion>
-</Documento>
-""",
-        encoding="latin-1",
-    )
+import mail_ledger
+import pandas as pd
+from helpers import escribir_xml_boleta
+from interaction.auto_adapter import AutoAdapter
+from stages.recepcion_sync import sync_correo_recepcion_after_revision
+from stages.stage3.revision_core import glosas_coinciden, procesar_filas
+from stages.stage5 import mail as mail_ops
 
 
 class TestGlosaEstricta(unittest.TestCase):
     def test_audita_recibido_con_glosa_distinta(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            _minimal_xml(
+            escribir_xml_boleta(
                 root / "bhe_15651725-433.xml",
                 rut="15651725",
                 dv="9",
@@ -73,8 +44,8 @@ class TestGlosaEstricta(unittest.TestCase):
                     }
                 ]
             )
-            from stages.stage3.revision_core import auditar_glosas_recibidas
             from interaction.auto_adapter import AutoAdapter
+            from stages.stage3.revision_core import auditar_glosas_recibidas
 
             n = auditar_glosas_recibidas(df, str(root), AutoAdapter())
             self.assertEqual(n, 1)
@@ -142,7 +113,7 @@ class TestGlosaEstricta(unittest.TestCase):
     def test_xml_mes_distinto_queda_no_recibido(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            _minimal_xml(
+            escribir_xml_boleta(
                 root / "bhe_15651725-433.xml",
                 rut="15651725",
                 dv="9",

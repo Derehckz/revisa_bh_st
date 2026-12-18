@@ -22,9 +22,9 @@ def main() -> int:
     p.add_argument("--json", action="store_true")
     args = p.parse_args()
 
-    from api import operations
+    from api import maintenance
 
-    result = operations.backfill_periods(
+    result = maintenance.backfill_periods(
         year=args.year,
         month=args.month,
         run_migrations=not args.no_migrate,

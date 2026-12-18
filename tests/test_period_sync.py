@@ -2,16 +2,11 @@
 from __future__ import annotations
 
 import os
-import sys
 from unittest.mock import MagicMock, patch
 
-import pytest
-
 _REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-if _REPO not in sys.path:
-    sys.path.insert(0, _REPO)
 
-from db.period_sync import discover_period_folders, ensure_periods_from_disk  # noqa: E402
+from db.period_sync import discover_period_folders, ensure_periods_from_disk
 
 
 def test_discover_period_folders_finds_valid_months(tmp_path):
@@ -62,17 +57,25 @@ def test_ensure_periods_from_disk_idempotent_when_all_exist(tmp_path):
     mock_create.assert_not_called()
 
 
-def test_list_periods_triggers_disk_sync():
+def test_list_periods_no_escribe():
     from api import services
 
     session = MagicMock()
     session.execute.return_value.scalars.return_value.all.return_value = []
 
-    with (
-        patch("api.services.get_setting", return_value=str(_REPO)),
-        patch("api.services.ensure_periods_from_disk") as mock_ensure,
-    ):
+    with patch("api.services.ensure_periods_from_disk") as mock_ensure:
         result = services.list_periods(session)
 
-    mock_ensure.assert_called_once()
+    mock_ensure.assert_not_called()
     assert result == []
+
+
+def test_sincronizar_periodos_usa_la_raiz_configurada():
+    from api import services
+
+    with (
+        patch("api.services.get_setting", return_value=str(_REPO)),
+        patch("api.services.ensure_periods_from_disk", return_value=3) as mock_ensure,
+    ):
+        assert services.sincronizar_periodos_desde_disco() == 3
+    mock_ensure.assert_called_once_with(str(_REPO))

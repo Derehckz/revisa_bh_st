@@ -6,7 +6,7 @@ import json
 from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, WebSocket, WebSocketDisconnect
 
 from api import security
 from api.interactive import runner, sessions
@@ -20,23 +20,8 @@ def _validate_api_key_query(api_key: str | None) -> None:
     keys = security.get_api_keys()
     if not keys:
         raise HTTPException(status_code=503, detail="API key no configurada")
-    if not api_key or api_key not in keys:
+    if not security.key_valida(api_key, keys):
         raise HTTPException(status_code=401, detail="API key inválida")
-
-
-_RUNNERS = {
-    0: runner.run_stage0_session,
-    1: runner.run_stage1_session,
-    2: runner.run_stage2_session,
-    3: runner.run_stage3_session,
-    4: runner.run_stage4_session,
-    5: runner.run_stage5_session,
-    6: runner.run_stage6_session,
-    7: runner.run_stage7_session,
-    8: runner.run_stage8_session,
-    9: runner.run_stage9_session,
-    10: runner.run_stage10_session,
-}
 
 
 @router.post("/stages/{stage_num}/sessions")
@@ -56,9 +41,7 @@ def create_interactive_session(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     session_id = meta["id"]
-    fn = _RUNNERS.get(stage_num)
-    if fn:
-        sessions.submit_executor(lambda: fn(session_id))
+    sessions.submit_executor(lambda: runner.run_session(session_id, stage_num))
 
     return meta
 
@@ -83,7 +66,7 @@ def latest_interactive_session(
 
 @router.get("/sessions/{session_id}")
 def get_interactive_session(
-    session_id: str,
+    session_id: str = Path(..., pattern=security.ID_PATTERN),
     _: None = Depends(security.require_api_key),
 ) -> dict:
     meta = sessions.get_session(session_id)
@@ -94,7 +77,7 @@ def get_interactive_session(
 
 @router.post("/sessions/{session_id}/cancel")
 def cancel_interactive_session(
-    session_id: str,
+    session_id: str = Path(..., pattern=security.ID_PATTERN),
     _: None = Depends(security.require_api_key),
 ) -> dict:
     try:
@@ -111,6 +94,9 @@ async def session_stream(
     last_seq: int = Query(default=0),
 ) -> None:
     _validate_api_key_query(api_key)
+    if not security.is_valid_id(session_id):
+        await websocket.close(code=1008)
+        return
     try:
         session = sessions.get_live_session(session_id)
     except KeyError:

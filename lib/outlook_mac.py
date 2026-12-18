@@ -636,12 +636,13 @@ def sent_message_status(subject: str, to: str, *, require_attachment: bool = Fal
 
 
 def sent_has_message(subject: str, to: str) -> bool | None:
-    """True si el correo ya está en Enviados. None si no se puede afirmar que no salió."""
+    """True si está en Enviados, False si Enviados respondió y no está, None si no se pudo afirmar."""
     status = sent_message_status(subject, to, require_attachment=False)
     if status == "ready":
         return True
-    # En Outlook de Mac la ausencia local no prueba que el correo no salió:
-    # la carpeta puede seguir sincronizando. No devolver False, para no reintentar.
+    if status == "missing":
+        return False
+    # pending (Enviados aún sincroniza) o error de lectura: no afirmar nada, para no duplicar.
     return None
 
 

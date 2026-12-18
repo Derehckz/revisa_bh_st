@@ -1,5 +1,6 @@
 import type { PeriodOverviewStage, StageUiStatus } from "@/shared/api/types";
 import { Badge } from "@/shared/ui/badge";
+import { statusTone } from "@/shared/lib/status-tone";
 
 const STATUS_LABEL: Record<StageUiStatus, string> = {
   READY: "Listo",
@@ -8,15 +9,6 @@ const STATUS_LABEL: Record<StageUiStatus, string> = {
   OK: "Completado",
   ERROR: "Falló",
   PENDING: "Pendiente",
-};
-
-const STATUS_TONE: Record<StageUiStatus, "default" | "success" | "danger" | "warning"> = {
-  READY: "default",
-  BLOCKED: "warning",
-  RUNNING: "warning",
-  OK: "success",
-  ERROR: "danger",
-  PENDING: "warning",
 };
 
 type Props = {
@@ -31,7 +23,7 @@ export function StageHeaderBanner({ stage }: Props) {
   return (
     <div className="flex flex-wrap items-center gap-2 rounded-md border border-border/80 bg-muted/40 px-3 py-2 text-[0.8125rem]">
       <span className="text-muted-foreground">Estado</span>
-      <Badge tone={STATUS_TONE[stage.ui_status]}>{STATUS_LABEL[stage.ui_status]}</Badge>
+      <Badge tone={statusTone(stage.ui_status)}>{STATUS_LABEL[stage.ui_status]}</Badge>
       {stage.status_detail ? (
         <span className="text-muted-foreground">{stage.status_detail}</span>
       ) : null}

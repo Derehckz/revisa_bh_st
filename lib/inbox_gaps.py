@@ -14,7 +14,8 @@ from typing import Any
 import pandas as pd
 
 import config
-import utils
+from domain.periods import mes_numero
+from domain.rut import cuerpo_emplid as _rut_cuerpo
 from outlook_utils import (
     check_outlook_health,
     conectar_outlook_ns,
@@ -28,18 +29,6 @@ _BHE_NAME_RE = re.compile(
 )
 
 
-def _rut_cuerpo(value: object) -> str:
-    raw = str(value or "").strip().upper().replace(".", "").replace(" ", "")
-    if not raw or raw in {"NAN", "NONE"}:
-        return ""
-    if "-" in raw:
-        return re.sub(r"\D", "", raw.split("-", 1)[0])
-    d = re.sub(r"\D", "", raw)
-    if len(d) >= 8:
-        return d[:-1]
-    return d
-
-
 def _parse_fecha_cl(value: str, *, end_of_day: bool = False) -> datetime:
     dt = datetime.strptime(value.strip(), "%d/%m/%Y").replace(tzinfo=config.ZONA_HORARIA)
     if end_of_day:
@@ -51,7 +40,7 @@ def _default_range(year: int, month: str) -> tuple[datetime, datetime]:
     mes = str(month).strip()
     if mes not in config.MESES_ES:
         raise ValueError(f"Mes inválido: {month}")
-    mes_num = config.MESES_ES.index(mes) + 1
+    mes_num = mes_numero(mes)
     inicio = datetime(int(year), mes_num, 1, tzinfo=config.ZONA_HORARIA)
     if mes_num == 12:
         fin = datetime(int(year), 12, 31, 23, 59, 59, tzinfo=config.ZONA_HORARIA)

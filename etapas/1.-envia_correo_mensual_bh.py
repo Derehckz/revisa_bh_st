@@ -1,25 +1,25 @@
 #!/usr/bin/env python3
 """Entrypoint CLI etapa 1 — delega en stages.stage1 (misma lógica que web)."""
-import _sys_path  # noqa: E402
+import _sys_path  # noqa: F401
 import argparse
+import sys
 
 import utils
 from interaction.auto_adapter import AutoAdapter
 from interaction.cli_adapter import CLIAdapter
 from stages.context import Stage1Context
-from stages.stage1.mail import build_mail_item_key as _build_mail_item_key
-from stages.stage1.mail import enviar_correos  # noqa: F401 — usado por outbox_com_dispatch
+from stages.exit_codes import exit_code
 from stages.stage1.service import Stage1Service
 
 
-def main(args) -> None:
+def main(args) -> int:
     utils.apply_non_interactive_from_args(args)
     ctx = Stage1Context.from_args(args)
     if utils.is_non_interactive():
         ui = AutoAdapter.from_args(args)
     else:
         ui = CLIAdapter()
-    Stage1Service().run(ctx, ui)
+    return exit_code(Stage1Service().run(ctx, ui))
 
 
 if __name__ == "__main__":
@@ -96,4 +96,4 @@ if __name__ == "__main__":
         help="Solo envía recordatorios a NO RECIBIDO (no solicitudes originales).",
     )
     utils.register_non_interactive_cli(parser, with_send=True)
-    main(parser.parse_args())
+    sys.exit(main(parser.parse_args()))

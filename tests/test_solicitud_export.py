@@ -5,8 +5,8 @@ import io
 
 import pandas as pd
 import pytest
-
 import solicitud_export as se
+
 from db.solicitud_row import SOLICITUD_COLUMNS
 
 

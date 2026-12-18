@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from settings import get_bool_setting
+import read_precedence
 
 STATUS_OK = "ok"
 STATUS_DEGRADED = "degraded"
@@ -31,13 +31,13 @@ def period_sync_status(year: int | str, month: str) -> dict[str, Any]:
 
     No lanza excepciones: cualquier problema se refleja como ``status="unknown"``.
     """
-    if get_bool_setting("BH_READ_FROM_DB", True):
+    if read_precedence.bd_manda():
         return _period_sync_status_db_first(year, month)
 
     try:
-        import stage_operations
+        import period_ops
 
-        excel_summary = stage_operations.period_summary(year, month)
+        excel_summary = period_ops.period_summary(year, month)
     except Exception as exc:
         return {
             "status": STATUS_UNKNOWN,

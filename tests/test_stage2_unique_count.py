@@ -2,17 +2,11 @@
 from __future__ import annotations
 
 import os
-import sys
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import patch
 
-_REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-_LIB = os.path.join(_REPO, "lib")
-if _LIB not in sys.path:
-    sys.path.insert(0, _LIB)
-
-from stages.stage2 import extraction  # noqa: E402
+from stages.stage2 import extraction
 
 
 class _Ui:

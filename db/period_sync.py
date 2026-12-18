@@ -1,9 +1,11 @@
 """Sincroniza filas de periodos desde carpetas BH_RAIZ/{año}/{Mes}."""
 from __future__ import annotations
 
+import logging
+
 import os
 import re
-from typing import Iterable
+from collections.abc import Iterable
 
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
@@ -11,6 +13,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from db.file_repository import get_or_create_periodo
 from db.models import Periodo
 from db.session import SessionLocal
+
+_LOG = logging.getLogger(__name__)
 
 # Misma lista canónica que lib/config.MESES_ES (evita importar config y sus .env obligatorios).
 MESES_ES: list[str] = [
@@ -76,6 +80,7 @@ def _existing_period_keys() -> set[tuple[int, int]]:
             rows = session.execute(select(Periodo.anio, Periodo.mes_num)).all()
             return {(int(anio), int(mes_num)) for anio, mes_num in rows}
     except SQLAlchemyError:
+        _LOG.exception("Error de base de datos en _existing_period_keys")
         return set()
 
 

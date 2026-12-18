@@ -9,29 +9,24 @@ Regla de lookback:
 from __future__ import annotations
 
 import os
-from typing import Any, Callable, List, Optional, Tuple
+from typing import Any, Optional
+from collections.abc import Callable
 
 import pandas as pd
 
 import config
+from domain import institutions
+from domain.glosa import contiene_provisionado_literal
+from domain.periods import mes_anterior
 import utils
 
 ClosedFn = Callable[[int, str], bool]
 
-MAPPING_GLOSA = {
-    114: "CFTST Convenio los Lagos Código FDI CST2588-{MES}",
-    508: "IPST Convenio los lagos Código FDI IST2588-{MES}",
-}
+MAPPING_GLOSA = {loc: inst.glosa_base for loc, inst in institutions.POR_LOCATION.items()}
 
 
-def resolver_mes_anio_anterior(mes: str, año: int) -> Optional[Tuple[str, int]]:
-    try:
-        month_idx = config.MESES_ES.index(str(mes).strip().capitalize())
-    except ValueError:
-        return None
-    if month_idx == 0:
-        return config.MESES_ES[-1], año - 1
-    return config.MESES_ES[month_idx - 1], año
+def resolver_mes_anio_anterior(mes: str, año: int) -> Optional[tuple[str, int]]:
+    return mes_anterior(mes, año)
 
 
 def _period_is_closed(year: int, month: str) -> bool:
@@ -51,7 +46,7 @@ def _normalizar_estado_recepcion(value: object) -> str:
     return str(value or "").strip().upper()
 
 
-def _person_arrastre_key(row: pd.Series) -> Tuple[str, str]:
+def _person_arrastre_key(row: pd.Series) -> tuple[str, str]:
     emplid = str(row.get("EMPLID", "") or "").strip()
     rut_razon = str(row.get("RUT RAZON", "") or "").strip()
     return emplid, rut_razon
@@ -64,13 +59,12 @@ def _monto_float(value: object) -> float:
         return 0.0
 
 
-def _es_glosa_provisionado(glosa: object) -> bool:
-    return "provisionado" in str(glosa or "").lower()
+_es_glosa_provisionado = contiene_provisionado_literal
 
 
 def _append_provisionado(glosa: object) -> str:
     current = str(glosa or "").strip()
-    if "provisionado" in current.lower():
+    if contiene_provisionado_literal(current):
         return current
     if current:
         return f"{current} - PROVISIONADO"
@@ -78,20 +72,7 @@ def _append_provisionado(glosa: object) -> str:
 
 
 def _institucion_corta(location: object, rut_razon: object = "") -> str:
-    try:
-        loc = int(float(str(location).strip()))
-    except (TypeError, ValueError):
-        loc = None
-    if loc == 114:
-        return "CFT"
-    if loc == 508:
-        return "IP"
-    rr = str(rut_razon or "")
-    if "65175242" in rr.replace(".", "").replace("-", ""):
-        return "CFT"
-    if "65175239" in rr.replace(".", "").replace("-", ""):
-        return "IP"
-    return ""
+    return institutions.tipo_por_location(location) or institutions.tipo_por_rut_razon(rut_razon) or ""
 
 
 def _glosa_para_mes_actual(template_row: pd.Series, mes: str) -> str:
@@ -135,13 +116,13 @@ def lookback_months(
     *,
     max_months: int = 12,
     period_is_closed: ClosedFn | None = None,
-) -> List[Tuple[str, int, bool]]:
+) -> list[tuple[str, int, bool]]:
     """Meses previos para arrastre: (mes, año, cerrado).
 
     El primero (mes anterior) entra aunque esté cerrado.
     """
     is_closed = period_is_closed or _period_is_closed
-    out: List[Tuple[str, int, bool]] = []
+    out: list[tuple[str, int, bool]] = []
     cur = resolver_mes_anio_anterior(mes, año)
     first = True
     while cur and len(out) < max_months:
@@ -161,7 +142,7 @@ def _open_lookback_months(
     *,
     max_months: int = 12,
     period_is_closed: ClosedFn | None = None,
-) -> List[Tuple[str, int]]:
+) -> list[tuple[str, int]]:
     return [
         (m, y)
         for m, y, _closed in lookback_months(
@@ -177,7 +158,7 @@ def aplicar_arrastre_provisionados(
     *,
     quiet: bool = False,
     period_is_closed: ClosedFn | None = None,
-) -> Tuple[pd.DataFrame, int]:
+) -> tuple[pd.DataFrame, int]:
     """
     Arrastra NO RECIBIDO de meses previos hacia el mes actual.
 
@@ -197,8 +178,8 @@ def aplicar_arrastre_provisionados(
         return df_resultado, 0
 
     required_cols = {"EMPLID", "RUT RAZON", "CUS_TOT_HON", "Estado_Recepcion"}
-    deudas: dict[Tuple[str, str], dict] = {}
-    meses_tocados: List[str] = []
+    deudas: dict[tuple[str, str], dict] = {}
+    meses_tocados: list[str] = []
 
     for prev_mes, prev_anio in reversed(lookback):
         prev_solicitud_path = os_join_solicitud(prev_anio, prev_mes)
@@ -221,10 +202,10 @@ def aplicar_arrastre_provisionados(
             continue
 
         mes_label = f"{prev_mes} {prev_anio}"
-        month_new: dict[Tuple[str, str], float] = {}
-        month_prov_recibido: dict[Tuple[str, str], float] = {}
-        month_prov_pendiente: dict[Tuple[str, str], float] = {}
-        month_template: dict[Tuple[str, str], pd.Series] = {}
+        month_new: dict[tuple[str, str], float] = {}
+        month_prov_recibido: dict[tuple[str, str], float] = {}
+        month_prov_pendiente: dict[tuple[str, str], float] = {}
+        month_template: dict[tuple[str, str], pd.Series] = {}
 
         for _, row in df_prev.iterrows():
             person_key = _person_arrastre_key(row)
@@ -282,7 +263,7 @@ def aplicar_arrastre_provisionados(
     else:
         df_work = df_resultado
 
-    nuevas: List[pd.Series] = []
+    nuevas: list[pd.Series] = []
     for person_key, entry in deudas.items():
         debt = float(entry["monto"])
         match_rows = [

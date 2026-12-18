@@ -21,7 +21,6 @@ def test_suggested_deadlines_use_period_month(monkeypatch):
 
 def test_save_and_get_period_deadlines(tmp_path, monkeypatch):
     import config
-    import period_mail_config as pmc
 
     monkeypatch.setattr(config, "RAIZ", str(tmp_path))
     monkeypatch.setattr(config, "ULT_FECHA_RECEPCION", "25 Junio 2026")

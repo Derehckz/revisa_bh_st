@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 
-from fastapi import HTTPException
+from api.errors import Conflict, Invalid, NotFound
 from sqlalchemy import String, func, or_, select, update
 from sqlalchemy.orm import aliased
 
@@ -25,13 +25,17 @@ def get_period_or_404(session, year: int, month: str) -> Periodo:
         select(Periodo).where(Periodo.anio == year, Periodo.mes_nombre == month_norm)
     ).scalar_one_or_none()
     if periodo is None:
-        raise HTTPException(status_code=404, detail=f"Periodo {year}-{month_norm} no encontrado")
+        raise NotFound(f"Periodo {year}-{month_norm} no encontrado")
     return periodo
 
 
+def sincronizar_periodos_desde_disco() -> int:
+    """Crea en la base los períodos que tienen carpeta en disco (al arrancar o con POST /periods/sync)."""
+    return ensure_periods_from_disk(os.path.abspath(get_setting("BH_RAIZ", _REPO_ROOT)))
+
+
 def list_periods(session) -> list[dict]:
-    raiz = os.path.abspath(get_setting("BH_RAIZ", _REPO_ROOT))
-    ensure_periods_from_disk(raiz)
+    """Solo lectura: los períodos registrados en la base."""
     rows = session.execute(select(Periodo).order_by(Periodo.anio.desc(), Periodo.mes_num.desc())).scalars().all()
     return [{"id": p.id, "year": p.anio, "month_num": p.mes_num, "month_name": p.mes_nombre, "status": p.estado, "closed_at": p.closed_at.isoformat() if getattr(p, "closed_at", None) else None, "closed_by": getattr(p, "closed_by", None), "informe_frozen_at": p.informe_frozen_at.isoformat() if getattr(p, "informe_frozen_at", None) else None} for p in rows]
 
@@ -59,9 +63,9 @@ def get_period_summary(session, year: int, month: str) -> dict:
         select(func.count(EnvioEmail.id)).where(EnvioEmail.periodo_id == periodo.id, EnvioEmail.estado == "ERROR")
     ).scalar_one()
     try:
-        import stage_operations
+        import period_ops
 
-        avance = stage_operations.excel_avance(year, month, row_limit=0)
+        avance = period_ops.excel_avance(year, month, row_limit=0)
         if avance.get("solicitud_exists") and not avance.get("read_error"):
             recepcion = avance.get("recepcion") or {}
             recibidos = int(recepcion.get("recibido") or 0) + int(recepcion.get("recibido_con_error") or 0)
@@ -103,36 +107,89 @@ def get_period_summary(session, year: int, month: str) -> dict:
     }
 
 
-def list_period_boletas(session, year: int, month: str, estado: str | None, limit: int, offset: int) -> dict:
+BOLETA_SORT_KEYS = ("id", "emplid", "docente_nombre", "estado_recepcion", "monto_bruto")
+
+
+def list_period_boletas(
+    session,
+    year: int,
+    month: str,
+    estado: str | None,
+    limit: int,
+    offset: int,
+    *,
+    q: str | None = None,
+    xml: str | None = None,
+    monto_min: float | None = None,
+    monto_max: float | None = None,
+    sort: str = "id",
+    direction: str = "asc",
+) -> dict:
+    """Boletas del período con filtros y orden aplicados en la base (antes de paginar)."""
     periodo = get_period_or_404(session, year, month)
     safe_limit = max(1, min(limit, 500))
     safe_offset = max(0, offset)
     docente_by_id = aliased(Docente)
     docente_by_rut = aliased(Docente)
+    docente_nombre = func.coalesce(docente_by_id.nombre_completo, docente_by_rut.nombre_completo)
 
     query = (
         select(
             Boleta,
-            func.coalesce(docente_by_id.nombre_completo, docente_by_rut.nombre_completo).label("docente_nombre"),
+            docente_nombre.label("docente_nombre"),
             func.coalesce(docente_by_id.sede, docente_by_rut.sede).label("docente_sede"),
         )
         .outerjoin(docente_by_id, Boleta.docente_id == docente_by_id.id)
         .outerjoin(docente_by_rut, _normalized_rut_expr(Boleta.emplid) == _normalized_rut_expr(docente_by_rut.rut))
         .where(Boleta.periodo_id == periodo.id)
     )
-    total_query = select(func.count(Boleta.id)).where(Boleta.periodo_id == periodo.id)
     estado_norm = estado.strip().upper() if estado else None
     if estado_norm:
         query = query.where(func.coalesce(Boleta.estado_recepcion, "") == estado_norm)
-        total_query = total_query.where(func.coalesce(Boleta.estado_recepcion, "") == estado_norm)
+    q_norm = (q or "").strip()
+    if q_norm:
+        pattern = f"%{q_norm}%"
+        con_numero = select(BoletaXmlData.boleta_id).where(func.coalesce(BoletaXmlData.numero_boleta, "").ilike(pattern))
+        query = query.where(
+            or_(
+                Boleta.emplid.ilike(pattern),
+                Boleta.boleta_key.ilike(pattern),
+                func.coalesce(Boleta.glosa, "").ilike(pattern),
+                func.coalesce(Boleta.observaciones_recepcion, "").ilike(pattern),
+                func.coalesce(docente_nombre, "").ilike(pattern),
+                Boleta.id.in_(con_numero),
+            )
+        )
+    xml_norm = (xml or "").strip().lower() or None
+    if xml_norm == "con":
+        query = query.where(func.coalesce(Boleta.descripcion, "") != "")
+    elif xml_norm == "sin":
+        query = query.where(func.coalesce(Boleta.descripcion, "") == "")
+    if monto_min is not None:
+        query = query.where(func.coalesce(Boleta.monto_bruto, 0) >= monto_min)
+    if monto_max is not None:
+        query = query.where(func.coalesce(Boleta.monto_bruto, 0) <= monto_max)
 
-    total = session.execute(total_query).scalar_one()
-    rows = session.execute(query.order_by(Boleta.id.asc()).limit(safe_limit).offset(safe_offset)).all()
+    sort_key = sort if sort in BOLETA_SORT_KEYS else "id"
+    descendente = direction == "desc"
+    sort_expr = {
+        "id": Boleta.id,
+        "emplid": func.coalesce(Boleta.emplid, ""),
+        "docente_nombre": func.coalesce(docente_nombre, ""),
+        "estado_recepcion": func.coalesce(Boleta.estado_recepcion, ""),
+        "monto_bruto": func.coalesce(Boleta.monto_bruto, 0),
+    }[sort_key]
+    orden = [sort_expr.desc() if descendente else sort_expr.asc()]
+    if sort_key != "id":
+        orden.append(Boleta.id.asc())
+
+    total = session.execute(select(func.count()).select_from(query.subquery())).scalar_one()
+    rows = session.execute(query.order_by(*orden).limit(safe_limit).offset(safe_offset)).all()
     data = [{
         "id": b.id,
         "boleta_key": b.boleta_key,
         "emplid": b.emplid,
-        "docente_nombre": docente_nombre,
+        "docente_nombre": nombre,
         "sede": docente_sede,
         "year": year,
         "month_name": periodo.mes_nombre,
@@ -141,11 +198,18 @@ def list_period_boletas(session, year: int, month: str, estado: str | None, limi
         "glosa": b.glosa,
         "monto_bruto": float(b.monto_bruto) if b.monto_bruto is not None else None,
         "archivo_xml": b.descripcion,
-    } for b, docente_nombre, docente_sede in rows]
+    } for b, nombre, docente_sede in rows]
+    filtros: dict = {"estado": estado_norm}
+    for clave, valor in (("q", q_norm or None), ("xml", xml_norm), ("monto_min", monto_min), ("monto_max", monto_max)):
+        if valor is not None:
+            filtros[clave] = valor
+    if sort_key != "id" or descendente:
+        filtros["sort"] = sort_key
+        filtros["dir"] = "desc" if descendente else "asc"
     return {
         "period": {"year": year, "month": periodo.mes_nombre, "period_id": periodo.id},
         "pagination": {"total": total, "limit": safe_limit, "offset": safe_offset, "returned": len(data)},
-        "filters": {"estado": estado_norm},
+        "filters": filtros,
         "data": data,
     }
 
@@ -163,13 +227,12 @@ def search_period_boletas(
     safe_offset = max(0, offset)
     q = query_text.strip()
     if len(q) < 2:
-        raise HTTPException(
-            status_code=422,
-            detail={
+        raise Invalid(
+            {
                 "code": "VALIDATION_ERROR",
                 "message": "Parametro q debe tener al menos 2 caracteres",
                 "details": {"field": "q", "min_length": 2},
-            },
+            }
         )
 
     pattern = f"%{q}%"
@@ -252,9 +315,17 @@ def get_boleta_detail(session, year: int, month: str, boleta_id: int) -> dict:
     docente_nombre = boleta_row[1] if boleta_row else None
     docente_sede = boleta_row[2] if boleta_row else None
     if boleta is None:
-        raise HTTPException(status_code=404, detail=f"Boleta {boleta_id} no encontrada en el período")
+        raise NotFound(f"Boleta {boleta_id} no encontrada en el período")
     xml = session.execute(select(BoletaXmlData).where(BoletaXmlData.boleta_id == boleta.id)).scalar_one_or_none()
-    emails = session.execute(select(EnvioEmail).where(EnvioEmail.periodo_id == periodo.id).order_by(EnvioEmail.id.desc())).scalars().all()
+    propios = [EnvioEmail.boleta_id == boleta.id]
+    if boleta.docente_id is not None:
+        propios.append(EnvioEmail.docente_id == boleta.docente_id)
+    emails = session.execute(
+        select(EnvioEmail)
+        .where(EnvioEmail.periodo_id == periodo.id, or_(*propios))
+        .order_by(EnvioEmail.id.desc())
+        .limit(50)
+    ).scalars().all()
     return {
         "boleta": {
             "id": boleta.id,
@@ -286,7 +357,7 @@ def get_boleta_detail(session, year: int, month: str, boleta_id: int) -> dict:
             "id": e.id, "tipo_envio": e.tipo_envio, "to_email": e.to_email, "cc_email": e.cc_email,
             "subject": e.subject, "estado": e.estado, "error_detalle": e.error_detalle,
             "sent_at": e.sent_at.isoformat() if e.sent_at else None,
-        } for e in emails[:50]],
+        } for e in emails],
     }
 
 
@@ -294,7 +365,7 @@ def get_boleta_file_path(session, year: int, month: str, boleta_id: int, file_ty
     periodo = get_period_or_404(session, year, month)
     boleta = session.execute(select(Boleta).where(Boleta.id == boleta_id, Boleta.periodo_id == periodo.id)).scalar_one_or_none()
     if boleta is None:
-        raise HTTPException(status_code=404, detail=f"Boleta {boleta_id} no encontrada en el período")
+        raise NotFound(f"Boleta {boleta_id} no encontrada en el período")
 
     xml_name = (boleta.descripcion or "").strip()
     if file_type == "xml":
@@ -302,16 +373,16 @@ def get_boleta_file_path(session, year: int, month: str, boleta_id: int, file_ty
     elif file_type == "pdf":
         file_name = xml_name.replace(".xml", ".pdf").replace(".XML", ".pdf") if xml_name.lower().endswith(".xml") else ""
     else:
-        raise HTTPException(status_code=422, detail="Tipo de archivo inválido")
+        raise Invalid("Tipo de archivo inválido")
 
     if not file_name:
-        raise HTTPException(status_code=404, detail=f"No hay archivo {file_type.upper()} para esta boleta")
+        raise NotFound(f"No hay archivo {file_type.upper()} para esta boleta")
 
     base_name = os.path.basename(file_name)
     base_dir = get_setting("BH_RAIZ", os.getcwd())
     full_path = os.path.join(base_dir, str(year), periodo.mes_nombre, base_name)
     if not os.path.isfile(full_path):
-        raise HTTPException(status_code=404, detail=f"Archivo {base_name} no existe en disco")
+        raise NotFound(f"Archivo {base_name} no existe en disco")
     return full_path, base_name
 
 
@@ -466,7 +537,7 @@ def list_runs(session, limit: int, offset: int) -> dict:
 def get_run_stages(session, run_id: str) -> dict:
     run = session.execute(select(PipelineRun).where(PipelineRun.run_id == run_id)).scalar_one_or_none()
     if run is None:
-        raise HTTPException(status_code=404, detail=f"Run {run_id} no encontrado")
+        raise NotFound(f"Run {run_id} no encontrado")
     stages = session.execute(
         select(PipelineStageRun).where(PipelineStageRun.pipeline_run_id == run.id).order_by(PipelineStageRun.stage_num.asc())
     ).scalars().all()
@@ -485,7 +556,7 @@ def get_run_stages(session, run_id: str) -> dict:
 def get_year_stats(session, year: int) -> dict:
     periodos = session.execute(select(Periodo).where(Periodo.anio == year).order_by(Periodo.mes_num.asc())).scalars().all()
     if not periodos:
-        raise HTTPException(status_code=404, detail=f"No hay periodos para el año {year}")
+        raise NotFound(f"No hay periodos para el año {year}")
     items = []
     total_boletas = total_xml = total_emails = 0
     total_monto = 0.0
@@ -573,7 +644,7 @@ def get_docente_profile(session, docente_id: int, limit: int) -> dict:
     safe_limit = max(1, min(limit, 500))
     docente = session.execute(select(Docente).where(Docente.id == docente_id)).scalar_one_or_none()
     if docente is None:
-        raise HTTPException(status_code=404, detail=f"Docente {docente_id} no encontrado")
+        raise NotFound(f"Docente {docente_id} no encontrado")
 
     boletas_rows = session.execute(
         select(Boleta, Periodo)
@@ -699,7 +770,7 @@ def list_docente_boletas(
     safe_offset = max(0, offset)
     docente = session.execute(select(Docente).where(Docente.id == docente_id)).scalar_one_or_none()
     if docente is None:
-        raise HTTPException(status_code=404, detail=f"Docente {docente_id} no encontrado")
+        raise NotFound(f"Docente {docente_id} no encontrado")
     query = (
         select(Boleta, Periodo, BoletaXmlData)
         .join(Periodo, Boleta.periodo_id == Periodo.id, isouter=True)
@@ -766,7 +837,7 @@ def list_docente_boletas(
 def get_docente_metrics(session, docente_id: int, year: int | None, month: str | None) -> dict:
     docente = session.execute(select(Docente).where(Docente.id == docente_id)).scalar_one_or_none()
     if docente is None:
-        raise HTTPException(status_code=404, detail=f"Docente {docente_id} no encontrado")
+        raise NotFound(f"Docente {docente_id} no encontrado")
     query = (
         select(Boleta)
         .join(Periodo, Boleta.periodo_id == Periodo.id, isouter=True)
@@ -818,7 +889,7 @@ def list_docente_emails(
     safe_offset = max(0, offset)
     docente = session.execute(select(Docente).where(Docente.id == docente_id)).scalar_one_or_none()
     if docente is None:
-        raise HTTPException(status_code=404, detail=f"Docente {docente_id} no encontrado")
+        raise NotFound(f"Docente {docente_id} no encontrado")
 
     docente_emails = {
         (docente.email_personal or "").strip().lower(),
@@ -906,13 +977,13 @@ def create_docente(session, payload: dict) -> dict:
     rut = str(payload.get("rut") or "").strip()
     nombre = str(payload.get("nombre_completo") or "").strip()
     if not rut or not nombre:
-        raise HTTPException(status_code=422, detail="rut y nombre_completo son obligatorios")
+        raise Invalid("rut y nombre_completo son obligatorios")
     err = maestro_contacto.ficha_error(payload.get("email_personal"), payload.get("sede"))
     if err:
-        raise HTTPException(status_code=422, detail=err)
+        raise Invalid(err)
     exists = session.execute(select(Docente).where(func.lower(Docente.rut) == rut.lower())).scalar_one_or_none()
     if exists is not None:
-        raise HTTPException(status_code=409, detail=f"Ya existe docente con RUT {rut}")
+        raise Conflict(f"Ya existe docente con RUT {rut}")
     row = Docente(
         rut=rut,
         rut_sin_dv=(str(payload.get("rut_sin_dv") or "").strip() or None),
@@ -942,27 +1013,27 @@ def update_docente(session, docente_id: int, payload: dict) -> dict:
 
     row = session.execute(select(Docente).where(Docente.id == docente_id)).scalar_one_or_none()
     if row is None:
-        raise HTTPException(status_code=404, detail=f"Docente {docente_id} no encontrado")
+        raise NotFound(f"Docente {docente_id} no encontrado")
     rut = str(payload.get("rut") or row.rut).strip()
     nombre = str(payload.get("nombre_completo") or row.nombre_completo).strip()
     if not rut or not nombre:
-        raise HTTPException(status_code=422, detail="rut y nombre_completo son obligatorios")
-    err = maestro_contacto.ficha_error(payload.get("email_personal"), payload.get("sede"))
+        raise Invalid("rut y nombre_completo son obligatorios")
+    err = maestro_contacto.ficha_error(
+        payload.get("email_personal", row.email_personal), payload.get("sede", row.sede)
+    )
     if err:
-        raise HTTPException(status_code=422, detail=err)
+        raise Invalid(err)
     conflict = session.execute(
         select(Docente).where(func.lower(Docente.rut) == rut.lower(), Docente.id != docente_id)
     ).scalar_one_or_none()
     if conflict is not None:
-        raise HTTPException(status_code=409, detail=f"Ya existe docente con RUT {rut}")
+        raise Conflict(f"Ya existe docente con RUT {rut}")
     row.rut = rut
-    row.rut_sin_dv = (str(payload.get("rut_sin_dv") or "").strip() or None)
     row.nombre_completo = nombre
-    row.email_personal = (str(payload.get("email_personal") or "").strip() or None)
-    row.email_dp = (str(payload.get("email_dp") or "").strip() or None)
-    row.telefono = (str(payload.get("telefono") or "").strip() or None)
-    row.direccion = (str(payload.get("direccion") or "").strip() or None)
-    row.sede = (str(payload.get("sede") or "").strip() or None)
+    # Solo se tocan los campos enviados: un campo ausente conserva su valor; uno vacío lo borra.
+    for campo in ("rut_sin_dv", "email_personal", "email_dp", "telefono", "direccion", "sede"):
+        if campo in payload:
+            setattr(row, campo, str(payload.get(campo) or "").strip() or None)
     row.activo = str(payload.get("activo") or row.activo or "true")
     _apply_dp_from_sede(session, row)
     session.commit()
@@ -978,7 +1049,7 @@ def update_docente(session, docente_id: int, payload: dict) -> dict:
 def disable_docente(session, docente_id: int) -> dict:
     row = session.execute(select(Docente).where(Docente.id == docente_id)).scalar_one_or_none()
     if row is None:
-        raise HTTPException(status_code=404, detail=f"Docente {docente_id} no encontrado")
+        raise NotFound(f"Docente {docente_id} no encontrado")
     row.activo = "false"
     session.commit()
     session.refresh(row)
@@ -988,7 +1059,7 @@ def disable_docente(session, docente_id: int) -> dict:
 def delete_docente(session, docente_id: int) -> dict:
     row = session.execute(select(Docente).where(Docente.id == docente_id)).scalar_one_or_none()
     if row is None:
-        raise HTTPException(status_code=404, detail=f"Docente {docente_id} no encontrado")
+        raise NotFound(f"Docente {docente_id} no encontrado")
     payload = _docente_payload_with_stats(session, row)
     session.execute(update(Boleta).where(Boleta.docente_id == docente_id).values(docente_id=None))
     session.execute(update(EnvioEmail).where(EnvioEmail.docente_id == docente_id).values(docente_id=None))
@@ -1062,9 +1133,9 @@ def upsert_director(session, payload: dict, *, director_id: int | None = None) -
             propagate=True,
         )
     except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise NotFound(str(exc)) from exc
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise Invalid(str(exc)) from exc
     session.commit()
     return {"ok": True, "director": director}
 
@@ -1075,7 +1146,7 @@ def delete_director(session, director_id: int) -> dict:
     try:
         director_catalog.delete_director(session, director_id)
     except KeyError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise NotFound(str(exc)) from exc
     session.commit()
     return {"ok": True}
 

@@ -2,12 +2,9 @@
 
 ## Alcance del cambio
 - `lib/stages/stage6/service.py` (`Stage6Service.run(ctx, ui)`)
-- `Stage6Context` en `lib/stages/context.py` (subclase de `BridgedContext`, `stage_num=6` fijo)
-- `api/interactive/runner.py`: etapa 6 ya no pasa por `_BRIDGED_STAGES`; usa
-  `Stage6Context.from_api_params` + `Stage6Service().run(...)`
-- Lógica de negocio intacta en `etapas/6.-Informe_final_boletas.py` (importlib +
-  `Namespace` vía `build_namespace`, ya que la etapa 6 está en
-  `_STAGES_WITH_NAMESPACE`)
+- Filtro y formato en `lib/stages/stage6/core.py`; `Stage6Context` (`from_args` / `from_api_params`)
+- `etapas/6.-Informe_final_boletas.py` es un wrapper CLI sobre el servicio
+- `publicar` (solo web): aviso `report.ready`, rastro en `logs_informe`, reinicio de Contabilidad y snapshot
 
 ## CLI
 - [ ] `python "etapas/6.-Informe_final_boletas.py" --help` sigue OK
@@ -24,14 +21,14 @@
 - [ ] Informe/planilla resultante sin cambios respecto a la ejecución previa a la migración
 
 ## Regresión
-- [ ] `pytest tests/test_stage_services_bridged.py -q`
-- [ ] `pytest tests/test_bridged_stages.py -q` (incluye `test_namespace_stages` para etapa 6)
+- [ ] `pytest tests/test_stages_migradas.py tests/test_session_log.py -q`
+- [ ] `pytest tests/test_stage6_informe_filter.py -q`
 
 ## Casos borde
 - [ ] Ejecutar sin período resuelto (año/mes) → mismo comportamiento de selección interactiva/errores que antes
 
 ## Automatizado
-- [ ] `pytest tests/test_stage_services_bridged.py -q`
+- [ ] `pytest tests/test_stages_migradas.py tests/test_session_log.py -q`
 
 ## Veredicto
 PASS — implementar tras tests verdes

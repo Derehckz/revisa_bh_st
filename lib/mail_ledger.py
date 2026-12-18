@@ -35,9 +35,5 @@ def report_attempt(stage: str, item_key: str) -> bool:
     return idempotency_store.report_duplicate(stage, item_key)
 
 
-def list_outbox(*, status: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
-    return email_outbox.list_rows(status=status, limit=limit)
-
-
 def stats_by_status() -> dict[str, int]:
     return email_outbox.stats_by_status()

@@ -16,12 +16,14 @@ Guía operativa para levantar, validar y diagnosticar el backend (pipeline + Pos
 
 ## 1) Pre-requisitos
 
-- Windows con Python 3.10+.
+- Windows o macOS con Python 3.12+.
 - PostgreSQL corriendo localmente.
 - Dependencias instaladas:
 
 ```bash
 python -m pip install -r requirements.txt
+# Para correr tests y lint:
+python -m pip install -r requirements-dev.txt
 ```
 
 ## 2) Configuración de entorno
@@ -101,21 +103,29 @@ python main.py --year 2026 --month Abril --start-from 1 --end-at 1
 
 ### API
 
-- `GET /periods` devuelve períodos esperados.
+- `GET /periods` devuelve los períodos registrados en la base (solo lectura).
+- `POST /periods/sync` registra los meses que tienen carpeta en disco (también se hace al arrancar).
 - `GET /period/{year}/{month}` devuelve métricas coherentes.
 - `GET /runs` devuelve historial de corridas.
+
+**Precedencia de lectura** (única, documentada en `lib/read_precedence.py`): la base manda;
+el `Solicitud.xlsx` es el artefacto que escriben los pasos y la base se alinea con él al terminar
+cada paso (`db/consistency.py`, que solo reproyecta si detecta un desvío). Avance muestra el Excel
+en vivo; si el período no está en la base se lee el disco.
 
 ### Data DB
 
 **Desde la interfaz (recomendado):**
-- **Operación** → **Verificar período** (import + proyección + comparación + métricas del mes).
+- **Operación** → **Verificar período** (docentes + una proyección + comparación + métricas del mes).
 - **Ajustes** → **Revisar consistencia global**.
 
 Equivalente por consola (mantenimiento avanzado):
 
 ```bash
 python db/check_domain.py
-python db/check_period.py --year 2026 --month Julio
+python db/db_maintenance.py check-period --year 2026 --month Julio   # = db/check_period.py
+python db/db_maintenance.py check-consistency                      # = db/check_consistency.py
+python db/db_maintenance.py reparar [--aplicar]                    # = scripts/db_reparar_consistencia.py
 python db/check_runs.py
 ```
 
@@ -127,7 +137,8 @@ Endpoints API:
 ### Tests
 
 ```bash
-python -m pytest -q tests/api/test_api_endpoints.py
+python -m pytest -q          # suite completa (sin correos ni Outlook)
+python -m ruff check .       # lint con ruff.toml del proyecto
 ```
 
 ### Frontend MVP (si aplica)

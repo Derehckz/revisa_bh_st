@@ -92,26 +92,42 @@ function authHeaders(apiKey: string): Record<string, string> {
   return headers;
 }
 
-export async function apiGet<T>(baseUrl: string, apiKey: string, path: string): Promise<T> {
-  const response = await fetch(`${baseUrl}${path}`, {
-    headers: authHeaders(apiKey),
-  });
-  let payload: unknown = null;
+function toApiError(response: Response, payload: unknown): ApiError {
+  const errorPayload = payload as Partial<ApiError> | null;
+  return {
+    status: response.status,
+    code: errorPayload?.code || `HTTP_${response.status}`,
+    message: errorPayload?.message || extractApiErrorMessage(payload, response.status),
+    details: (errorPayload?.details || {}) as Record<string, unknown>,
+  };
+}
+
+async function readJson(response: Response): Promise<unknown> {
   try {
-    payload = await response.json();
+    return await response.json();
   } catch {
-    payload = null;
+    return null;
   }
-  if (!response.ok) {
-    const errorPayload = payload as Partial<ApiError> | null;
-    throw {
-      status: response.status,
-      code: errorPayload?.code || `HTTP_${response.status}`,
-      message: errorPayload?.message || extractApiErrorMessage(payload, response.status),
-      details: (errorPayload?.details || {}) as Record<string, unknown>,
-    } satisfies ApiError;
-  }
+}
+
+async function handleResponse<T>(response: Response): Promise<T> {
+  const payload = await readJson(response);
+  if (!response.ok) throw toApiError(response, payload);
   return payload as T;
+}
+
+function jsonInit(method: string, apiKey: string, body?: unknown): RequestInit {
+  const headers = authHeaders(apiKey);
+  const init: RequestInit = { method, headers };
+  if (body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    init.body = JSON.stringify(body);
+  }
+  return init;
+}
+
+export async function apiGet<T>(baseUrl: string, apiKey: string, path: string): Promise<T> {
+  return handleResponse<T>(await fetch(`${baseUrl}${path}`, { headers: authHeaders(apiKey) }));
 }
 
 export async function apiPost<T>(
@@ -120,29 +136,7 @@ export async function apiPost<T>(
   path: string,
   body?: unknown
 ): Promise<T> {
-  const headers: Record<string, string> = authHeaders(apiKey);
-  const init: RequestInit = { method: "POST", headers };
-  if (body !== undefined) {
-    headers["Content-Type"] = "application/json";
-    init.body = JSON.stringify(body);
-  }
-  const response = await fetch(`${baseUrl}${path}`, init);
-  let payload: unknown = null;
-  try {
-    payload = await response.json();
-  } catch {
-    payload = null;
-  }
-  if (!response.ok) {
-    const errorPayload = payload as Partial<ApiError> | null;
-    throw {
-      status: response.status,
-      code: errorPayload?.code || `HTTP_${response.status}`,
-      message: errorPayload?.message || extractApiErrorMessage(payload, response.status),
-      details: (errorPayload?.details || {}) as Record<string, unknown>,
-    } satisfies ApiError;
-  }
-  return payload as T;
+  return handleResponse<T>(await fetch(`${baseUrl}${path}`, jsonInit("POST", apiKey, body)));
 }
 
 export async function apiRequest<T>(
@@ -152,29 +146,7 @@ export async function apiRequest<T>(
   method: "PUT" | "DELETE",
   body?: unknown
 ): Promise<T> {
-  const headers: Record<string, string> = authHeaders(apiKey);
-  const init: RequestInit = { method, headers };
-  if (body !== undefined) {
-    headers["Content-Type"] = "application/json";
-    init.body = JSON.stringify(body);
-  }
-  const response = await fetch(`${baseUrl}${path}`, init);
-  let payload: unknown = null;
-  try {
-    payload = await response.json();
-  } catch {
-    payload = null;
-  }
-  if (!response.ok) {
-    const errorPayload = payload as Partial<ApiError> | null;
-    throw {
-      status: response.status,
-      code: errorPayload?.code || `HTTP_${response.status}`,
-      message: errorPayload?.message || extractApiErrorMessage(payload, response.status),
-      details: (errorPayload?.details || {}) as Record<string, unknown>,
-    } satisfies ApiError;
-  }
-  return payload as T;
+  return handleResponse<T>(await fetch(`${baseUrl}${path}`, jsonInit(method, apiKey, body)));
 }
 
 /** POST multipart/form-data (no Content-Type manual — el browser pone el boundary). */
@@ -184,27 +156,54 @@ export async function apiUpload<T>(
   path: string,
   form: FormData
 ): Promise<T> {
-  const response = await fetch(`${baseUrl}${path}`, {
-    method: "POST",
-    headers: {
-      ...authHeaders(apiKey),
-    },
-    body: form,
-  });
-  let payload: unknown = null;
-  try {
-    payload = await response.json();
-  } catch {
-    payload = null;
+  return handleResponse<T>(
+    await fetch(`${baseUrl}${path}`, { method: "POST", headers: authHeaders(apiKey), body: form })
+  );
+}
+
+/** Mensaje legible para un error de la API, de red o cualquier otro. */
+export function errorMessage(error: unknown, fallback = "Error inesperado"): string {
+  if (error && typeof error === "object" && "status" in error && "code" in error) {
+    return mapApiErrorMessage(error as ApiError) || fallback;
   }
-  if (!response.ok) {
-    const errorPayload = payload as Partial<ApiError> | null;
-    throw {
-      status: response.status,
-      code: errorPayload?.code || `HTTP_${response.status}`,
-      message: errorPayload?.message || extractApiErrorMessage(payload, response.status),
-      details: (errorPayload?.details || {}) as Record<string, unknown>,
-    } satisfies ApiError;
+  if (error instanceof Error && error.message) return error.message;
+  return fallback;
+}
+
+function filenameFromDisposition(header: string | null): string | null {
+  if (!header) return null;
+  const utf8 = /filename\*=UTF-8''([^;]+)/i.exec(header);
+  if (utf8) return decodeURIComponent(utf8[1].trim());
+  const plain = /filename="?([^";]+)"?/i.exec(header);
+  return plain ? plain[1].trim() : null;
+}
+
+// La pestaña nueva necesita tiempo para leer el blob antes de liberar la URL.
+const OPEN_REVOKE_DELAY_MS = 60_000;
+
+/**
+ * Descarga un archivo protegido por API key.
+ * `mode: "save"` lo guarda (nombre de `filename` o del Content-Disposition); `"open"` lo abre en otra pestaña.
+ */
+export async function downloadBlob(
+  baseUrl: string,
+  apiKey: string,
+  path: string,
+  { filename, mode = "save" }: { filename?: string; mode?: "save" | "open" } = {}
+): Promise<void> {
+  const response = await fetch(`${baseUrl}${path}`, { headers: authHeaders(apiKey) });
+  if (!response.ok) throw toApiError(response, await readJson(response));
+  const url = URL.createObjectURL(await response.blob());
+  if (mode === "open") {
+    window.open(url, "_blank", "noopener,noreferrer");
+    window.setTimeout(() => URL.revokeObjectURL(url), OPEN_REVOKE_DELAY_MS);
+    return;
   }
-  return payload as T;
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename || filenameFromDisposition(response.headers.get("content-disposition")) || "descarga";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
 }

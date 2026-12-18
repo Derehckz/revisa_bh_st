@@ -18,8 +18,7 @@ import json
 import os
 import socket
 import threading
-import time
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Optional
 
 import config
@@ -122,7 +121,7 @@ class PeriodLock:
             payload = {
                 "pid": os.getpid(),
                 "hostname": socket.gethostname(),
-                "started_at": datetime.utcnow().isoformat(),
+                "started_at": datetime.now(UTC).isoformat(),
                 "script": self.script,
                 "year": self.year,
                 "month": self.month,

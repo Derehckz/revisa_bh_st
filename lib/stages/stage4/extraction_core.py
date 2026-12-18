@@ -78,7 +78,13 @@ def procesar_filas(
     periodo_id: int | None,
     sobrescribir_ok: bool,
     ui: InteractionPort,
+    xml_pendientes: list[dict] | None = None,
 ) -> tuple[pd.DataFrame, dict]:
+    """Extrae los XML al DataFrame.
+
+    Si se entrega `xml_pendientes`, las escrituras a la base se acumulan ahí para
+    aplicarlas con `aplicar_xml_pendientes` recién cuando el Excel quedó guardado.
+    """
     crear_columnas_si_no_existen(df)
     for col in COLUMNAS_OBJETIVO:
         df[col] = df[col].astype(str)
@@ -172,7 +178,7 @@ def procesar_filas(
 
         estado_rx = str(fila.get("Estado_Recepcion", "")).strip().upper()
         if estado_rx in {"RECIBIDO", "RECIBIDO CON ERROR"} and archivo_xml:
-            xml_repository.upsert_boleta_xml_data(
+            registro = dict(
                 periodo_id=periodo_id,
                 boleta_key=build_boleta_key(fila.to_dict(), row_index=idx),
                 emplid=str(fila.get("EMPLID", "")).strip() if "EMPLID" in df.columns else None,
@@ -185,6 +191,10 @@ def procesar_filas(
                 rut_razon=str(fila.get("RUT RAZON", "")).strip() or None,
                 archivo_xml=archivo_xml,
             )
+            if xml_pendientes is None:
+                xml_repository.upsert_boleta_xml_data(**registro)
+            else:
+                xml_pendientes.append(registro)
 
     stats = {
         "total": total,
@@ -205,6 +215,12 @@ def procesar_filas(
     )
     ui.emit("analysis.complete", stats)
     return df, stats
+
+
+def aplicar_xml_pendientes(xml_pendientes: list[dict]) -> int:
+    for registro in xml_pendientes:
+        xml_repository.upsert_boleta_xml_data(**registro)
+    return len(xml_pendientes)
 
 
 def guardar_excel(df: pd.DataFrame, ruta_excel: str, hoja: str, ui: InteractionPort) -> bool:

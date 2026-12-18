@@ -1,25 +1,18 @@
 """E3: PeriodLock aplicado a sesiones interactivas (api/interactive/sessions.py)."""
 from __future__ import annotations
 
-import os
-import sys
-
+import config
+import period_lock
 import pytest
 
-_REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-for _p in (os.path.join(_REPO, "lib"), os.path.join(_REPO, "api"), _REPO):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
-
-import config  # noqa: E402
-import period_lock  # noqa: E402
-from api.interactive import sessions as sessions_module  # noqa: E402
+from api import state
+from api.interactive import sessions as sessions_module
 
 
 @pytest.fixture(autouse=True)
 def _isolated_state(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "RAIZ", str(tmp_path), raising=False)
-    monkeypatch.setattr(sessions_module, "_state_root", lambda: str(tmp_path))
+    monkeypatch.setattr(state, "raiz_estado", lambda: str(tmp_path))
     monkeypatch.setattr("stage_commands.validate_interactive_params", lambda *a, **k: None)
     sessions_module._SESSIONS.clear()
     period_lock._ACTIVE_LOCKS.clear()

@@ -5,6 +5,7 @@ import re
 from typing import Any
 
 import utils
+from domain import money
 
 
 def _is_blank(value: Any) -> bool:
@@ -35,38 +36,7 @@ def format_monto_cl(value: Any, *, suffix: bool = True) -> str:
     """Monto chileno: $101.916.-"""
     if _is_blank(value):
         return ""
-    try:
-        s = str(value).strip().replace("$", "").replace(" ", "").replace(".-", "")
-        if s.endswith(".") and s.count(".") == 1:
-            s = s[:-1]
-        if "," in s and "." in s:
-            if s.rfind(",") > s.rfind("."):
-                s = s.replace(".", "").replace(",", ".")
-            else:
-                s = s.replace(",", "")
-        elif "," in s:
-            parts = s.split(",")
-            if (
-                len(parts) > 1
-                and all(p.isdigit() for p in parts)
-                and all(len(p) == 3 for p in parts[1:])
-            ):
-                s = "".join(parts)
-            else:
-                s = s.replace(",", ".")
-        elif "." in s:
-            parts = s.split(".")
-            if (
-                len(parts) > 1
-                and all(p.isdigit() for p in parts)
-                and all(len(p) == 3 for p in parts[1:])
-            ):
-                s = "".join(parts)
-        n = int(float(s))
-        body = f"{n:,}".replace(",", ".")
-        return f"${body}.-" if suffix else f"${body}"
-    except (TypeError, ValueError):
-        return str(value).strip()
+    return money.format_monto_cl(value, sufijo=suffix)
 
 
 def format_rut_cl(value: Any) -> str:

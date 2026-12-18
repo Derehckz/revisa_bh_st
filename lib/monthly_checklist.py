@@ -1,13 +1,12 @@
 """Checklist mensual previo al cierre de período."""
 from __future__ import annotations
 
-import os
 from typing import Any
 
 from sqlalchemy import func, select
 
 import final_report
-import stage_operations
+import period_ops
 from db.models import Boleta, Periodo
 from db.session import SessionLocal
 from period_policy import is_closed_status
@@ -96,7 +95,7 @@ def monthly_checklist(year: int | str, month: str) -> dict[str, Any]:
         except Exception:
             n_incomp = 0
 
-    kpis = stage_operations.period_summary(year_int, month_norm)
+    kpis = period_ops.period_summary(year_int, month_norm)
     total_rows = int(kpis.get("total_rows") or total or 0)
 
     if total_rows <= 0:
@@ -143,7 +142,7 @@ def monthly_checklist(year: int | str, month: str) -> dict[str, Any]:
                 _item("fichas", "Fichas de contacto", status="ok", message="Correo y sede en las filas del mes.")
             )
 
-    overview = stage_operations.period_overview(year_int, month_norm, jobs=[])
+    overview = period_ops.period_overview(year_int, month_norm, jobs=[])
     stages = {int(s.get("stage_num", -1)): s for s in overview.get("stages") or []}
     stage0 = stages.get(0)
     if stage0 and stage0.get("ui_status") == "OK":
@@ -266,7 +265,7 @@ def monthly_checklist(year: int | str, month: str) -> dict[str, Any]:
                 "Validación Contabilidad",
                 status="ok",
                 message=(
-                    f"OK Contabilidad"
+                    "OK Contabilidad"
                     + (f" · {contab_by}" if contab_by else "")
                     + (f" · {contab_at.isoformat()}" if contab_at else "")
                 ),

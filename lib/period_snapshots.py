@@ -285,16 +285,6 @@ def refresh_informe_from_excel(year: int | str, month: str) -> dict[str, Any] | 
         return None
 
 
-def refresh_pagos_from_excel(year: int | str, month: str) -> dict[str, Any] | None:
-    payload = build_pagos_payload_from_excel(year, month)
-    if not payload:
-        return None
-    try:
-        return save_pagos_snapshot(year, month, payload, mark_frozen=False)
-    except ValueError:
-        return None
-
-
 def sync_snapshots_for_period(year: int | str, month: str, *, prefer_freeze: bool = True) -> dict[str, Any]:
     """Backfill/sync: informe (freeze o Excel) + pagos (Excel)."""
     out: dict[str, Any] = {"year": int(year), "month": _month_norm(month), "informe": None, "pagos": None}

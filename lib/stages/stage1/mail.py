@@ -5,16 +5,16 @@ import logging
 import os
 import sys
 import time
-from typing import Any, Callable
+from typing import Any
+from collections.abc import Callable
 
 import config
-import email_outbox
 import email_templates as templates
 import mail_ledger
-import idempotency_store  # compat
 import reminder_policy
 import utils
 from db import email_repository
+from domain.glosa import es_provisionado
 from interaction.exceptions import SessionCancelled
 from interaction.port import InteractionPort, PromptRequest
 from interaction.types import InteractionKind, SupervisionMode
@@ -27,10 +27,7 @@ _MAX_UNCONFIRMED_STREAK = 3
 _parse_recordatorio_count = reminder_policy.parse_recordatorio_count
 
 
-def es_glosa_provisionado(glosa: object) -> bool:
-    """True si la GLOSA marca fila de arrastre/provisión (debe tener correo propio)."""
-    text = str(glosa or "").lower()
-    return any(p in text for p in ("provisionado", "provisonado", "provs"))
+es_glosa_provisionado = es_provisionado
 
 
 def filas_sin_correo_valido(df, indices) -> list[dict[str, Any]]:
@@ -177,6 +174,9 @@ def enviar_correos(
 
     outlook = conectar_outlook_app()
     columna_envio = "Correo Enviado"
+    if columna_envio not in df.columns:
+        df[columna_envio] = ""
+    df[columna_envio] = df[columna_envio].astype(object)
     tipo_envio_db = "SOLICITUD" if tipo == "original" else "RECORDATORIO"
     stage_id = f"script1.mail_send.{tipo}"
     total = len(indices)
@@ -354,15 +354,17 @@ def enviar_correos(
                     cc_email=cc_combined,
                     subject=asunto,
                     estado="ENVIADO",
-                    periodo_label=f"{año}-{mes}",
+                    year=año,
+                    month=mes,
+                    fila=row.to_dict(),
                 )
                 stats["sent"] += 1
             elif enviado:
-                # El envío pudo salir, pero Enviados todavía no lo muestra.
-                # Se registra para no reenviar a ciegas y se detiene el lote si se repite.
+                # El envío pudo salir, pero Enviados todavía no lo muestra. La marca del Excel
+                # evita reenviar a ciegas; la idempotencia se fija recién al confirmar
+                # (ver reconciliar_pendientes_confirmacion), así la fila queda reintentable.
                 unconfirmed_streak += 1
                 mail_ledger.mark_outbox_sent(ob_id)
-                mail_ledger.mark_sent(stage_id, item_key, details="pendiente de confirmar")
                 df.at[idx, columna_envio] = f"⏳ Pendiente de confirmar en Outlook ({tipo})"
                 ui.log(
                     f"Correo ({tipo}) salió de Outlook pero Elementos enviados aún no lo muestra "
@@ -394,7 +396,9 @@ def enviar_correos(
                     subject=asunto,
                     estado="ERROR",
                     error_detalle="No se pudo enviar después de 3 intentos",
-                    periodo_label=f"{año}-{mes}",
+                    year=año,
+                    month=mes,
+                    fila=row.to_dict(),
                 )
                 stats["failed"] += 1
 
@@ -477,28 +481,69 @@ def reconciliar_rebotes(ui: InteractionPort, df, *, tipo: str = "original") -> i
     return marcadas
 
 
+def _item_key_fila(df, idx, tipo: str, email: str) -> str:
+    recordatorio_num = None
+    if tipo == "recordatorio":
+        previo = df.at[idx, "Recordatorios Enviados"] if "Recordatorios Enviados" in df.columns else 0
+        recordatorio_num = _parse_recordatorio_count(previo) + 1
+    return build_mail_item_key(
+        int(df.at[idx, "YEAR"]),
+        str(df.at[idx, "MONTH"]).upper(),
+        df.at[idx, "EMPLID"],
+        df.at[idx, "RUT RAZON"] if "RUT RAZON" in df.columns else "",
+        email,
+        recordatorio_num=recordatorio_num,
+        glosa=df.at[idx, "GLOSA"] if "GLOSA" in df.columns else None,
+    )
+
+
 def reconciliar_pendientes_confirmacion(ui: InteractionPort, df, *, tipo: str = "original") -> int:
-    """Si Enviados ya muestra un correo que había quedado pendiente, lo marca enviado."""
+    """Revisa los envíos que quedaron pendientes de confirmar en Outlook.
+
+    - Si Enviados ya los muestra: se marcan enviados y se fija la idempotencia.
+    - Si Enviados no tiene rastro del mensaje: la fila queda libre para reenviarse.
+    - Si sigue sincronizando (o no se pudo leer): no se toca.
+
+    Devuelve cuántas filas cambiaron.
+    """
     if sys.platform != "darwin" or df is None or "Correo Enviado" not in df.columns:
         return 0
     import outlook_mac
 
-    confirmadas = 0
+    cambiadas = 0
     for idx in df.index:
         marca = str(df.at[idx, "Correo Enviado"] or "").lower()
         if "pendiente de confirmar" not in marca:
             continue
+        tipo_fila = "recordatorio" if "recordatorio" in marca else tipo
         email = utils.email_from_cell(df.at[idx, "Email_Docente"]) if "Email_Docente" in df.columns else ""
         try:
-            asunto = _asunto_fila(df, idx, tipo)
+            asunto = _asunto_fila(df, idx, tipo_fila)
+            item_key = _item_key_fila(df, idx, tipo_fila, email)
         except Exception:
             continue
-        if outlook_mac.sent_message_status(asunto, email, require_attachment=(tipo == "original")) != "ready":
+        estado = outlook_mac.sent_message_status(
+            asunto, email, require_attachment=(tipo_fila == "original")
+        )
+        stage_id = f"script1.mail_send.{tipo_fila}"
+        if estado == "missing":
+            mail_ledger.clear_sent(stage_id, item_key)
+            df.at[idx, "Correo Enviado"] = f"⚠ No confirmado en Outlook ({tipo_fila}); se puede reenviar"
+            ui.log(
+                f"Fila {int(idx) + 1}: el correo no aparece en Elementos enviados; queda disponible para reenviar.",
+                level="warning",
+            )
+            cambiadas += 1
             continue
-        if tipo == "original":
+        if estado != "ready":
+            continue
+        if tipo_fila == "original":
             df.at[idx, "Correo Enviado"] = "✅ Enviado (original)"
         else:
-            df.at[idx, "Correo Enviado"] = "✅ Enviado (recordatorio)"
+            nuevo = _parse_recordatorio_count(df.at[idx, "Recordatorios Enviados"]) + 1
+            df.at[idx, "Recordatorios Enviados"] = nuevo
+            df.at[idx, "Correo Enviado"] = f"✅ Enviado (recordatorio #{nuevo})"
+        mail_ledger.mark_sent(stage_id, item_key, details=f"asunto={asunto};confirmado_despues")
         ui.log(f"Confirmado en Elementos enviados: fila {int(idx) + 1}", level="success")
-        confirmadas += 1
-    return confirmadas
+        cambiadas += 1
+    return cambiadas

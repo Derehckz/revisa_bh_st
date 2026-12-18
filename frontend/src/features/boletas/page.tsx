@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDownAZ, ArrowUpAZ, Search, SlidersHorizontal } from "lucide-react";
+import { downloadBlob, errorMessage } from "@/shared/api/client";
 import { useAppConfig } from "@/app/app-config";
-import { useBoletas, usePeriods } from "@/shared/api/queries";
-import type { BoletaItem } from "@/shared/api/types";
+import { useBoletas, usePeriods, type BoletaSortKey } from "@/shared/api/queries";
 import { useDebouncedValue } from "@/shared/hooks/use-debounced-value";
-import { defaultOperationPeriodKey, periodKey, resolveOperationPeriod } from "@/shared/lib/default-period";
-import { toCurrency } from "@/shared/lib/utils";
+import { useSelectedPeriod } from "@/shared/hooks/use-selected-period";
+import { toCurrency } from "@/shared/lib/display-format";
 import { Badge } from "@/shared/ui/badge";
 import { Button } from "@/shared/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/shared/ui/card";
@@ -19,24 +19,16 @@ import { Skeleton } from "@/shared/ui/skeleton";
 import { TD, TH, Table, TableWrapper } from "@/shared/ui/table";
 import { useToast } from "@/shared/ui/toast";
 import { BoletaDetailDrawer } from "@/features/boletas/boleta-detail-drawer";
+import { statusTone } from "@/shared/lib/status-tone";
 
 const PAGE_SIZE = 20;
-type SortKey = "id" | "emplid" | "docente_nombre" | "estado_recepcion" | "monto_bruto";
+type SortKey = BoletaSortKey;
 
 export function BoletasPage() {
   const { baseUrl, apiKey } = useAppConfig();
   const { push } = useToast();
   const periods = usePeriods(baseUrl, apiKey);
-  const [selectedPeriodKey, setSelectedPeriodKey] = useState<string>("");
-  const selected = resolveOperationPeriod(periods.data ?? [], selectedPeriodKey);
-
-  useEffect(() => {
-    if (!periods.data?.length) return;
-    const exists = periods.data.some((p) => periodKey(p.year, p.month_name) === selectedPeriodKey);
-    if (!selectedPeriodKey || !exists) {
-      setSelectedPeriodKey(defaultOperationPeriodKey(periods.data) || "");
-    }
-  }, [periods.data, selectedPeriodKey]);
+  const { setSelectedKey: setSelectedPeriodKey, selectedPeriod: selected } = useSelectedPeriod(periods.data);
 
   const [estado, setEstado] = useState("");
   const [q, setQ] = useState("");
@@ -49,6 +41,8 @@ export function BoletasPage() {
   const [selectedBoletaId, setSelectedBoletaId] = useState<number | undefined>(undefined);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const debouncedQ = useDebouncedValue(q, 300);
+  const debouncedMontoMin = useDebouncedValue(montoMin, 300);
+  const debouncedMontoMax = useDebouncedValue(montoMax, 300);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   const query = useBoletas(baseUrl, apiKey, {
@@ -56,6 +50,11 @@ export function BoletasPage() {
     month: selected?.month_name,
     estado,
     q: debouncedQ,
+    xml: xmlFilter === "with_xml" ? "con" : xmlFilter === "without_xml" ? "sin" : undefined,
+    montoMin: debouncedMontoMin,
+    montoMax: debouncedMontoMax,
+    sort: sortKey,
+    dir: sortDir,
     page,
     pageSize: PAGE_SIZE,
   });
@@ -65,20 +64,7 @@ export function BoletasPage() {
     return Math.max(1, Math.ceil(total / PAGE_SIZE));
   }, [query.data]);
 
-  const sortedRows = useMemo(() => {
-    const rows = [...(query.data?.data || [])].filter((row) => {
-      if (xmlFilter === "with_xml" && !row.archivo_xml) return false;
-      if (xmlFilter === "without_xml" && row.archivo_xml) return false;
-      const monto = row.monto_bruto ?? 0;
-      const min = montoMin ? Number(montoMin) : null;
-      const max = montoMax ? Number(montoMax) : null;
-      if (min !== null && monto < min) return false;
-      if (max !== null && monto > max) return false;
-      return true;
-    });
-    rows.sort((a, b) => compareValues(a, b, sortKey, sortDir));
-    return rows;
-  }, [query.data?.data, sortDir, sortKey, xmlFilter, montoMin, montoMax]);
+  const rows = query.data?.data || [];
 
   function toggleSort(nextKey: SortKey) {
     if (sortKey === nextKey) {
@@ -87,6 +73,7 @@ export function BoletasPage() {
       setSortKey(nextKey);
       setSortDir("asc");
     }
+    setPage(1);
   }
 
   function sortIcon(nextKey: SortKey) {
@@ -108,6 +95,7 @@ export function BoletasPage() {
         setXmlFilter("all");
         setMontoMin("");
         setMontoMax("");
+        setPage(1);
       }
     };
     window.addEventListener("keydown", handleKeyDown);
@@ -116,19 +104,12 @@ export function BoletasPage() {
 
   async function openBoletaFile(boletaId: number, fileType: "xml" | "pdf") {
     if (!selected?.year || !selected?.month_name) return;
-    const endpoint = `${baseUrl}/period/${selected.year}/${selected.month_name}/boletas/${boletaId}/files/${fileType}`;
-    const response = await fetch(endpoint, {
-      headers: {
-        "x-api-key": apiKey,
-      },
-    });
-    if (!response.ok) {
-      push(`No se pudo abrir ${fileType.toUpperCase()} (${response.status}).`, "error");
-      return;
+    const path = `/period/${selected.year}/${selected.month_name}/boletas/${boletaId}/files/${fileType}`;
+    try {
+      await downloadBlob(baseUrl, apiKey, path, { mode: "open" });
+    } catch (e) {
+      push(`No se pudo abrir ${fileType.toUpperCase()}: ${errorMessage(e)}`, "error");
     }
-    const blob = await response.blob();
-    const blobUrl = URL.createObjectURL(blob);
-    window.open(blobUrl, "_blank", "noopener,noreferrer");
   }
 
   return (
@@ -166,7 +147,13 @@ export function BoletasPage() {
               </option>
             ))}
           </Select>
-          <Select value={estado} onChange={(e) => setEstado(e.target.value)}>
+          <Select
+            value={estado}
+            onChange={(e) => {
+              setEstado(e.target.value);
+              setPage(1);
+            }}
+          >
             <option value="">Todos los estados</option>
             <option value="RECIBIDO">RECIBIDO</option>
             <option value="RECIBIDO CON ERROR">RECIBIDO CON ERROR</option>
@@ -177,7 +164,7 @@ export function BoletasPage() {
             <Input
               ref={searchInputRef}
               className="pl-8"
-              placeholder="Buscar emplid o boleta_key"
+              placeholder="Buscar docente, emplid, glosa o Nº boleta"
               value={q}
               onChange={(e) => {
                 setQ(e.target.value);
@@ -188,7 +175,13 @@ export function BoletasPage() {
           <div className="text-sm text-muted-foreground">
             Total: <strong>{query.data?.pagination.total ?? 0}</strong>
           </div>
-          <Select value={xmlFilter} onChange={(e) => setXmlFilter(e.target.value as typeof xmlFilter)}>
+          <Select
+            value={xmlFilter}
+            onChange={(e) => {
+              setXmlFilter(e.target.value as typeof xmlFilter);
+              setPage(1);
+            }}
+          >
             <option value="all">XML: Todos</option>
             <option value="with_xml">XML: Con XML</option>
             <option value="without_xml">XML: Sin XML</option>
@@ -196,12 +189,18 @@ export function BoletasPage() {
           <Input
             placeholder="Monto mínimo"
             value={montoMin}
-            onChange={(e) => setMontoMin(e.target.value.replace(/[^\d]/g, ""))}
+            onChange={(e) => {
+              setMontoMin(e.target.value.replace(/[^\d]/g, ""));
+              setPage(1);
+            }}
           />
           <Input
             placeholder="Monto máximo"
             value={montoMax}
-            onChange={(e) => setMontoMax(e.target.value.replace(/[^\d]/g, ""))}
+            onChange={(e) => {
+              setMontoMax(e.target.value.replace(/[^\d]/g, ""));
+              setPage(1);
+            }}
           />
           <div className="rounded-md border border-dashed border-border px-3 py-2 text-xs text-muted-foreground md:col-span-2">
             Filtro por email por boleta quedará habilitado cuando exista endpoint de vínculo boleta-email directo.
@@ -277,7 +276,7 @@ export function BoletasPage() {
                   <TD><Skeleton className="h-4 w-24" /></TD>
                 </tr>
               ))}
-            {!query.isLoading && sortedRows.map((row) => (
+            {!query.isLoading && rows.map((row) => (
               <tr
                 key={row.id}
                 className="cursor-pointer hover:bg-muted/50"
@@ -298,7 +297,7 @@ export function BoletasPage() {
                 <TD>{row.emplid || "-"}</TD>
                 <TD>{row.docente_nombre || "-"}</TD>
                 <TD>
-                  <Badge tone={row.estado_recepcion?.includes("ERROR") ? "warning" : row.estado_recepcion === "NO RECIBIDO" ? "danger" : "success"}>
+                  <Badge tone={statusTone(row.estado_recepcion)}>
                     {row.estado_recepcion === "RECIBIDO"
                       ? "✅ RECIBIDO"
                       : row.estado_recepcion === "RECIBIDO CON ERROR"
@@ -337,7 +336,7 @@ export function BoletasPage() {
                 </TD>
               </tr>
             ))}
-            {!query.isLoading && sortedRows.length === 0 && (
+            {!query.isLoading && rows.length === 0 && (
               <tr>
                 <TD colSpan={7} className="py-10 text-center text-muted-foreground">
                   <EmptyState
@@ -364,18 +363,6 @@ export function BoletasPage() {
       />
     </div>
   );
-}
-
-function compareValues(a: BoletaItem, b: BoletaItem, key: SortKey, dir: "asc" | "desc") {
-  const dirFactor = dir === "asc" ? 1 : -1;
-  const av = a[key];
-  const bv = b[key];
-  if (key === "id" || key === "monto_bruto") {
-    const na = typeof av === "number" ? av : Number(av ?? 0);
-    const nb = typeof bv === "number" ? bv : Number(bv ?? 0);
-    return (na - nb) * dirFactor;
-  }
-  return String(av ?? "").localeCompare(String(bv ?? ""), "es") * dirFactor;
 }
 
 function inferPdfName(xmlName: string | null) {

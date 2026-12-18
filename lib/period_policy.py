@@ -19,7 +19,9 @@ def get_period_status(year: int | str, month: str) -> Optional[str]:
         y = int(year)
     except (TypeError, ValueError):
         y = year
-    month_s = str(month or "").strip()
+    from db.period_label import normalizar_mes
+
+    month_s = normalizar_mes(month) or str(month or "").strip()
     if not month_s:
         return None
     with SessionLocal() as session:

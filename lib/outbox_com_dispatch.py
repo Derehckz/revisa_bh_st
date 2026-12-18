@@ -1,16 +1,13 @@
 """Reintento COM leyendo filas `pending` del outbox (sin re-ejecutar el script completo).
 
-Enruta por `stage` hacia la misma lógica de envío que 1 / 5 / 7, reutilizando el `id` de outbox existente.
+Enruta por `stage` hacia los mismos servicios de envío de los pasos 1 / 5 / 7,
+reutilizando el `id` de outbox existente.
 """
 from __future__ import annotations
 
-import argparse
-import importlib.util
 import json
 import logging
 import os
-import sys
-from pathlib import Path
 
 import pandas as pd
 
@@ -18,20 +15,27 @@ import config
 import bh_excel_workbook
 import email_outbox
 import utils
+from db.period_label import normalizar_mes
+from interaction.auto_adapter import AutoAdapter
+from interaction.types import SupervisionMode
 
-ROOT = Path(__file__).resolve().parent.parent
+
+def _auto_ui() -> AutoAdapter:
+    return AutoAdapter(allow_send=True, auto_accept_confirm=True, auto_accept_mail=True)
 
 
-def _load_module(mod_name: str, file_name: str):
-    path = ROOT / file_name
-    spec = importlib.util.spec_from_file_location(mod_name, path)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"No se pudo cargar {path}")
-    mod = importlib.util.module_from_spec(spec)
-    # nombre único para evitar colisiones al recargar
-    sys.modules[mod_name] = mod
-    spec.loader.exec_module(mod)
-    return mod
+def _mes_canonico(mes: str) -> str:
+    return normalizar_mes(mes) or str(mes).strip()
+
+
+def _cerrar_si_sigue_pendiente(ob_id: int, motivo: str) -> str:
+    """El servicio puede omitir la fila (ya enviada, cambió de estado); el outbox no debe quedar colgado."""
+    st = email_outbox.get_row_status(ob_id)
+    if st == "sent":
+        return "sent"
+    if st == "pending":
+        email_outbox.mark_failed(ob_id, motivo)
+    return "failed"
 
 
 def _parse_script1_parts(item_key: str) -> tuple[str, str, str, str, str | None, bool]:
@@ -52,11 +56,18 @@ def _parse_script1_parts(item_key: str) -> tuple[str, str, str, str, str | None,
     raise ValueError(f"item_key script1 inválido ({len(parts)} partes): {item_key!r}")
 
 
-def _parse_script5_parts(item_key: str) -> tuple[str, str, str, str]:
+def _parse_script5_parts(item_key: str) -> tuple[str, str, str, str, str | None]:
+    """Devuelve (año, mes, boleta, correo, kind|None).
+
+    Actual: año|mes|boleta|correo|kind, donde boleta puede ser `row:emplid|rut_razon`.
+    Legacy: año|mes|boleta|correo.
+    """
     parts = item_key.split("|")
-    if len(parts) != 4:
-        raise ValueError(f"item_key script5 inválido: {item_key!r}")
-    return str(parts[0]), str(parts[1]), str(parts[2]), str(parts[3])
+    if len(parts) >= 5 and parts[-1] in ("ok", "problema"):
+        return parts[0], parts[1], "|".join(parts[2:-2]), parts[-2], parts[-1]
+    if len(parts) == 4:
+        return parts[0], parts[1], parts[2], parts[3], None
+    raise ValueError(f"item_key script5 inválido ({len(parts)} partes): {item_key!r}")
 
 
 def _script1_tipo_from_stage(stage: str) -> str:
@@ -101,13 +112,12 @@ def _script1_find_idx(
     return None
 
 
-def _script1_save(ruta_excel: str, hoja: str, df: pd.DataFrame) -> None:
-    if not bh_excel_workbook.replace_sheet_atomically(ruta_excel, hoja, df):
-        raise OSError("No se pudo guardar Excel (reemplazo atómico de hoja) en dispatch script1")
-
-
 def _dispatch_script1(*, ob_id: int, stage: str, item_key: str, dry_run: bool) -> str:
-    año, mes, rut, email, rut_razon, provisionado = _parse_script1_parts(item_key)
+    from stages.stage1 import mail as mail1
+    import period_mail_config
+
+    año, mes_key, rut, email, rut_razon, provisionado = _parse_script1_parts(item_key)
+    mes = _mes_canonico(mes_key)
     tipo = _script1_tipo_from_stage(stage)
     ruta_mes = os.path.join(config.RAIZ, año, mes)
     if not os.path.isdir(ruta_mes):
@@ -119,8 +129,8 @@ def _dispatch_script1(*, ob_id: int, stage: str, item_key: str, dry_run: bool) -
         return "failed"
     archivo = "Solicitud.xlsx" if "Solicitud.xlsx" in xlsx else xlsx[0]
     ruta_excel = os.path.join(ruta_mes, archivo)
-    xls = pd.ExcelFile(ruta_excel, engine="openpyxl")
-    hoja = utils.pick_excel_sheet(xls.sheet_names)
+    with pd.ExcelFile(ruta_excel, engine="openpyxl") as xls:
+        hoja = utils.pick_excel_sheet(xls.sheet_names)
     df = pd.read_excel(ruta_excel, sheet_name=hoja, engine="openpyxl")
     idx = _script1_find_idx(
         df, año, mes, rut, email, rut_razon=rut_razon, provisionado=provisionado
@@ -131,85 +141,87 @@ def _dispatch_script1(*, ob_id: int, stage: str, item_key: str, dry_run: bool) -
     if dry_run:
         logging.info("[dry-run] script1 ob_id=%s idx=%s tipo=%s", ob_id, idx, tipo)
         return "skipped"
-    mod1 = _load_module("bh_envio_mensual_dispatch", "etapas/1.-envia_correo_mensual_bh.py")
-    mod1.enviar_correos(
+
+    plazos = period_mail_config.get_deadlines(año, mes)
+    mail1.enviar_correos(
+        _auto_ui(),
         df,
         [idx],
         tipo=tipo,
         force_resend=True,
+        allow_send=True,
+        supervision_mode=SupervisionMode.BATCH,
         outbox_ids_by_index={idx: ob_id},
+        fecha_limite_recepcion=plazos.get("fecha_limite_recepcion"),
+        horario_recepcion=plazos.get("horario_recepcion"),
+        fecha_limite_recordatorio=plazos.get("fecha_limite_recordatorio"),
+        horario_recordatorio=plazos.get("horario_recordatorio"),
+        persist_excel=lambda: bh_excel_workbook.replace_sheet_atomically(ruta_excel, hoja, df),
     )
-    _script1_save(ruta_excel, hoja, df)
-    st = email_outbox.get_row_status(ob_id)
-    return "sent" if st == "sent" else "failed"
+    return _cerrar_si_sigue_pendiente(ob_id, "El paso 1 no envió la fila (correo inválido u omitida)")
 
 
-def _script5_find_idx(df: pd.DataFrame, boleta: str, correo: str, mod5) -> object | None:
-    correo_l = correo.strip().lower()
-    b_target = mod5.format_entero(boleta)
-    for idx in df.index:
-        b = mod5.format_entero(df.at[idx, "numeroBoleta_XML"])
-        c = str(df.at[idx, "Email_Docente"]).strip().lower()
-        if b == b_target and c == correo_l:
+def _script5_find_idx(df: pd.DataFrame, item_key: str, año: str, mes: str) -> object | None:
+    from stages.stage5 import mail as mail5
+
+    want = item_key.strip().lower()
+    _a, _m, boleta, correo, kind = _parse_script5_parts(want)
+    for idx, fila in df.iterrows():
+        if kind is not None:
+            if mail5.item_key_desde_fila(fila, año, mes) == want:
+                return idx
+            continue
+        b = mail5.format_entero(fila.get("numeroBoleta_XML", "N/A")).lower()
+        c = str(fila.get("Email_Docente", "")).strip().lower()
+        if b == boleta and c == correo:
             return idx
     return None
 
 
 def _dispatch_script5(*, ob_id: int, item_key: str, dry_run: bool) -> str:
-    año, mes, boleta, correo = _parse_script5_parts(item_key)
-    if dry_run:
-        logging.info("[dry-run] script5 ob_id=%s boleta=%s", ob_id, boleta)
-        return "skipped"
-    mod5 = _load_module("bh_envio_recepcion_dispatch", "etapas/5.-Enviar_Correo_Recepcion.py")
+    from stages.context import Stage5Context
+    from stages.stage5.service import Stage5Service
+
+    año, mes_key, boleta, _correo, _kind = _parse_script5_parts(item_key)
+    mes = _mes_canonico(mes_key)
     ruta_excel = os.path.join(config.RAIZ, año, mes, "Solicitud.xlsx")
     if not os.path.isfile(ruta_excel):
         email_outbox.mark_failed(ob_id, f"No existe {ruta_excel}")
         return "failed"
     df = pd.read_excel(ruta_excel, sheet_name=0, engine="openpyxl")
-    idx = _script5_find_idx(df, boleta, correo, mod5)
+    idx = _script5_find_idx(df, item_key, año, mes_key)
     if idx is None:
-        email_outbox.mark_failed(ob_id, "Fila recepción no encontrada (boleta/correo)")
+        email_outbox.mark_failed(
+            ob_id, "Fila recepción no encontrada o su estado cambió desde el intento original"
+        )
         return "failed"
+    if dry_run:
+        logging.info("[dry-run] script5 ob_id=%s boleta=%s", ob_id, boleta)
+        return "skipped"
     try:
         idx_int = int(idx)
     except (TypeError, ValueError):
         idx_int = idx
-    args = argparse.Namespace(
-        force_resend=True,
-        yes=True,
+    ctx = Stage5Context(
         year=año,
         month=mes,
+        force_resend=True,
+        allow_send=True,
+        supervised=True,
+        supervision_mode=SupervisionMode.BATCH,
     )
-    utils.apply_non_interactive_from_args(args)
-    mod5.main(args, dispatch_outbox={idx_int: ob_id}, dispatch_only_indices={idx_int})
-    st = email_outbox.get_row_status(ob_id)
-    return "sent" if st == "sent" else "failed"
-
-
-def _build_script7_item_key(fila, mes: str, año: str, mod7) -> str:
-    correo = str(fila.get("MAIL", "")).strip()
-    rut = fila.get("ID", "")
-    codigo_origen = str(
-        fila.get(
-            "LOCATION",
-            fila.get("CODIGO", fila.get("INS", fila.get("Ubicación", ""))),
-        )
-    ).strip()
-    n_boleta = fila.get("Boleta", fila.get("Número Boleta", ""))
-    tipo_cuenta = fila.get("FORMA PAGO", "")
-    nro_cuenta = mod7.normalizar_nro_cuenta(fila.get("NªCUENTA", ""))
-    monto = mod7.normalizar_monto_liquido(fila.get("LÍQUIDO", 0))
-    mes_año_pago = f"{mes} {año}"
-    return (
-        f"{mes_año_pago}|{rut}|{correo}|{codigo_origen}|{n_boleta}|{tipo_cuenta}|{nro_cuenta}|{monto}"
-    ).lower()
+    Stage5Service().run(
+        ctx, _auto_ui(), dispatch_outbox={idx_int: ob_id}, dispatch_only_indices={idx_int}
+    )
+    return _cerrar_si_sigue_pendiente(ob_id, "El paso 5 no envió la fila")
 
 
 def _dispatch_script7(*, ob_id: int, item_key: str, payload: dict, dry_run: bool) -> str:
-    if dry_run:
-        logging.info("[dry-run] script7 ob_id=%s", ob_id)
-        return "skipped"
-    fecha_pago = (payload.get("fecha_pago") or "").strip()
+    from stages.context import Stage7Context
+    from stages.stage7 import mail as mail7
+    from stages.stage7.service import Stage7Service
+
+    fecha_pago = str(payload.get("fecha_pago") or "").strip()
     if not fecha_pago:
         email_outbox.mark_failed(ob_id, "payload sin fecha_pago; reenvíe con 7 --fecha-pago o borre la fila")
         return "failed"
@@ -222,7 +234,7 @@ def _dispatch_script7(*, ob_id: int, item_key: str, payload: dict, dry_run: bool
     if len(tok) != 2:
         email_outbox.mark_failed(ob_id, f"mes_año_pago inválido: {mes_año!r}")
         return "failed"
-    mes, año = tok[0], tok[1]
+    mes, año = _mes_canonico(tok[0]), tok[1]
     ruta_excel = os.path.join(config.RAIZ, año, mes, "Solicitud.xlsx")
     if not os.path.isfile(ruta_excel):
         email_outbox.mark_failed(ob_id, f"No existe {ruta_excel}")
@@ -230,32 +242,36 @@ def _dispatch_script7(*, ob_id: int, item_key: str, payload: dict, dry_run: bool
     df = pd.read_excel(ruta_excel, sheet_name="Pagos", engine="openpyxl")
     want = item_key.strip().lower()
     idx_hit = None
-    mod7 = _load_module("bh_envio_pagos_dispatch", "etapas/7.-Envia_mail_pagos.py")
     for idx, fila in df.iterrows():
-        if _build_script7_item_key(fila, mes, año, mod7) == want:
+        if mail7.item_key_desde_fila(fila, f"{mes} {año}") == want:
             idx_hit = idx
             break
     if idx_hit is None:
         email_outbox.mark_failed(ob_id, "Fila Pagos no encontrada para item_key")
         return "failed"
+    if dry_run:
+        logging.info("[dry-run] script7 ob_id=%s", ob_id)
+        return "skipped"
     try:
         idx_int = int(idx_hit)
     except (TypeError, ValueError):
         idx_int = idx_hit
-    args = argparse.Namespace(
-        force_resend=True,
-        yes=True,
-        send=True,
-        fecha_pago=fecha_pago,
+    ctx = Stage7Context(
         year=año,
         month=mes,
-        dispatch_outbox={idx_int: ob_id},
-        dispatch_only_indices={idx_int},
+        fecha_pago=fecha_pago,
+        force_resend=True,
+        allow_send=True,
+        supervised=True,
+        supervision_mode=SupervisionMode.BATCH,
+        streamlined=True,
     )
-    utils.apply_non_interactive_from_args(args)
-    mod7.main(args)
-    st = email_outbox.get_row_status(ob_id)
-    return "sent" if st == "sent" else "failed"
+    Stage7Service().run(
+        ctx, _auto_ui(), dispatch_outbox={idx_int: ob_id}, dispatch_only_indices={idx_int}
+    )
+    return _cerrar_si_sigue_pendiente(
+        ob_id, "El paso 7 no envió la fila (ya figura como enviada en Pagos)"
+    )
 
 
 def dispatch_pending_com(*, limit: int = 30, dry_run: bool = False) -> tuple[int, int, int]:

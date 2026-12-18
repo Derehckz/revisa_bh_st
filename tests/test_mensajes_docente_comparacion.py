@@ -1,18 +1,13 @@
 """Correo de observación: qué envió el docente vs qué se esperaba."""
 from __future__ import annotations
 
-import sys
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / "lib"))
-
-import email_templates  # noqa: E402
-from stages.docente_mensajes import comparar_boleta_con_solicitud, resumen_diferencias  # noqa: E402
-from stages.stage3.revision_core import glosa_recibida_es_valida, glosa_xml_de_fila  # noqa: E402
-from stages.stage5 import mail as mail_ops  # noqa: E402
+import email_templates
+from stages.docente_mensajes import comparar_boleta_con_solicitud, resumen_diferencias
+from stages.stage3.revision_core import glosa_recibida_es_valida, glosa_xml_de_fila
+from stages.stage5 import mail as mail_ops
 
 GLOSA = "CFTST Convenio los Lagos Código FDI CST2588-DICIEMBRE"
 

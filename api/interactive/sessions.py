@@ -4,32 +4,31 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from typing import Any
 
-from settings import get_setting
+from api.state import state_dir
 from period_lock import PeriodLock, PeriodLockError
 
-_REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 _EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="bh-interactive")
 _LOCK = threading.Lock()
 _SESSIONS: dict[str, dict[str, Any]] = {}
 
 
-def _state_root() -> str:
-    return os.path.abspath(get_setting("BH_RAIZ", _REPO_ROOT))
+_ID_RE = re.compile(r"[a-f0-9]{12}")
 
 
 def sessions_dir() -> str:
-    path = os.path.join(_state_root(), ".state", "interactive-sessions")
-    os.makedirs(path, exist_ok=True)
-    return path
+    return state_dir("interactive-sessions")
 
 
 def _session_dir(session_id: str) -> str:
+    if not _ID_RE.fullmatch(str(session_id or "")):
+        raise KeyError(session_id)
     path = os.path.join(sessions_dir(), session_id)
     os.makedirs(path, exist_ok=True)
     return path
@@ -192,6 +191,8 @@ def latest_session(stage_num: int, year: int | str, month: str) -> dict[str, Any
 
 
 def get_session(session_id: str) -> dict[str, Any] | None:
+    if not _ID_RE.fullmatch(str(session_id or "")):
+        return None
     with _LOCK:
         s = _SESSIONS.get(session_id)
     if s:

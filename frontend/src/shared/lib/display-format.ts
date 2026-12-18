@@ -13,8 +13,10 @@ export function formatFolio(value: unknown): string {
   return String(value).trim();
 }
 
-export function formatMontoCl(value: unknown): string {
-  if (isBlank(value)) return "";
+/** Número de un monto en texto CL ("$206.000.-", "206,000", "206000.0") o null si no se entiende. */
+function parseMonto(value: unknown): number | null {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (isBlank(value)) return null;
   let s = String(value).trim().replace(/\$/g, "").replace(/\s/g, "").replace(/\.-$/, "");
   if (s.endsWith(".") && s.indexOf(".") === s.length - 1) s = s.slice(0, -1);
   if (s.includes(",") && s.includes(".")) {
@@ -33,9 +35,32 @@ export function formatMontoCl(value: unknown): string {
     }
   }
   const n = Number(s);
-  if (!Number.isFinite(n)) return String(value).trim();
-  const body = Math.trunc(n).toLocaleString("es-CL");
-  return `$${body}.-`;
+  return Number.isFinite(n) ? n : null;
+}
+
+/**
+ * Único formateador de montos en pesos: "$206.000" (o "$206.000.-" con `sufijo`).
+ * `vacio` se muestra si no hay monto; un texto que no es número se devuelve tal cual.
+ */
+export function formatPesos(
+  value: unknown,
+  { vacio = "-", sufijo = false }: { vacio?: string; sufijo?: boolean } = {}
+): string {
+  if (isBlank(value) || (typeof value === "number" && Number.isNaN(value))) return vacio;
+  const n = parseMonto(value);
+  if (n == null) return String(value).trim();
+  const body = Math.abs(Math.round(n)).toLocaleString("es-CL");
+  return `${n < 0 ? "-" : ""}$${body}${sufijo ? ".-" : ""}`;
+}
+
+/** Monto para tablas y KPIs ("$206.000"; "-" si no hay). */
+export function toCurrency(value: number | null | undefined): string {
+  return formatPesos(value);
+}
+
+/** Monto con el formato de la Solicitud y los correos ("$206.000.-"; vacío si no hay). */
+export function formatMontoCl(value: unknown): string {
+  return formatPesos(value, { vacio: "", sufijo: true });
 }
 
 export function formatRutCl(value: unknown): string {

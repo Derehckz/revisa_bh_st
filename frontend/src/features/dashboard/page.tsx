@@ -4,13 +4,8 @@ import { ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip, CartesianG
 import { useAppConfig } from "@/app/app-config";
 import { mapApiErrorMessage } from "@/shared/api/client";
 import { usePeriodInsights, usePeriodSummary, usePeriods, useRuns, useYearStats } from "@/shared/api/queries";
-import {
-  defaultOperationPeriodKey,
-  monthsForYear,
-  periodKey,
-  resolveOperationPeriod,
-  yearsFromPeriods,
-} from "@/shared/lib/default-period";
+import { monthsForYear, periodKey, yearsFromPeriods } from "@/shared/lib/default-period";
+import { useSelectedPeriod } from "@/shared/hooks/use-selected-period";
 import { Card, CardContent, CardHeader, CardTitle } from "@/shared/ui/card";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { ErrorState } from "@/shared/ui/error-state";
@@ -18,27 +13,20 @@ import { Badge } from "@/shared/ui/badge";
 import { PageHeader } from "@/shared/ui/page-header";
 import { Select } from "@/shared/ui/select";
 import { Skeleton } from "@/shared/ui/skeleton";
-import { cn, toCurrency } from "@/shared/lib/utils";
-import { useEffect, useMemo, useState } from "react";
+import { toCurrency } from "@/shared/lib/display-format";
+import { cn } from "@/shared/lib/utils";
+import { useMemo, useState } from "react";
+import { statusTone } from "@/shared/lib/status-tone";
 
 type Scope = "mes" | "ytd" | "anio";
 
 export function DashboardPage() {
   const { baseUrl, apiKey } = useAppConfig();
-  const [selectedPeriodKey, setSelectedPeriodKey] = useState("");
   const [scope, setScope] = useState<Scope>("mes");
   const periods = usePeriods(baseUrl, apiKey);
   const runs = useRuns(baseUrl, apiKey);
 
-  useEffect(() => {
-    if (!periods.data?.length) return;
-    const exists = periods.data.some((p) => periodKey(p.year, p.month_name) === selectedPeriodKey);
-    if (!selectedPeriodKey || !exists) {
-      setSelectedPeriodKey(defaultOperationPeriodKey(periods.data) || "");
-    }
-  }, [periods.data, selectedPeriodKey]);
-
-  const selectedPeriod = resolveOperationPeriod(periods.data ?? [], selectedPeriodKey);
+  const { setSelectedKey: setSelectedPeriodKey, selectedPeriod } = useSelectedPeriod(periods.data);
   const year = selectedPeriod?.year;
   const month = selectedPeriod?.month_name;
   const years = useMemo(() => yearsFromPeriods(periods.data ?? []), [periods.data]);
@@ -353,7 +341,7 @@ export function DashboardPage() {
             {runs.data?.data.slice(0, 8).map((r) => (
               <div key={r.id} className="flex items-center justify-between rounded-md border border-border px-3 py-2">
                 <span className="font-medium">{r.run_id}</span>
-                <Badge tone={r.status === "OK" ? "success" : r.status === "ERROR" ? "danger" : "default"}>
+                <Badge tone={statusTone(r.status)}>
                   {r.status}
                 </Badge>
               </div>

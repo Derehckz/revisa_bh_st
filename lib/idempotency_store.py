@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Optional
 
 import config
@@ -57,7 +57,7 @@ def _get_conn() -> sqlite3.Connection:
 
 def report_duplicate(stage: str, item_key: str) -> bool:
     """Registra ocurrencia. Devuelve True si ya existía (duplicado)."""
-    now = datetime.utcnow().isoformat()
+    now = datetime.now(UTC).isoformat()
     with _get_conn() as conn:
         row = conn.execute(
             "SELECT seen_count FROM idempotency_events WHERE stage = ? AND item_key = ?",
@@ -90,7 +90,7 @@ def was_success(stage: str, item_key: str) -> bool:
 
 def mark_success(stage: str, item_key: str, details: Optional[str] = None) -> None:
     """Marca una operación como exitosa para evitar reejecuciones futuras."""
-    now = datetime.utcnow().isoformat()
+    now = datetime.now(UTC).isoformat()
     with _get_conn() as conn:
         conn.execute(
             """

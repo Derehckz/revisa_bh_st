@@ -3,13 +3,9 @@
 ## Alcance del cambio
 - `lib/stages/stage8/service.py` (`Stage8Service.run(ctx, ui)`)
 - `lib/stages/stage9/service.py` (`Stage9Service.run(ctx, ui)`)
-- `Stage8Context` / `Stage9Context` en `lib/stages/context.py` (subclases de
-  `BridgedContext`, `stage_num` fijo)
-- `api/interactive/runner.py`: etapas 8 y 9 ya no pasan por `_BRIDGED_STAGES`;
-  usan `StageNContext.from_api_params` + `StageNService().run(...)`
-- Lógica de negocio intacta en `etapas/8.-separa_bh_ip_cft.py` y
-  `etapas/9.-agrupa_por_docente.py` (etapa 9 usa `Namespace` vía
-  `build_namespace`, ya que está en `_STAGES_WITH_NAMESPACE`)
+- Lógica en `lib/stages/stage8/core.py` y `lib/stages/stage9/core.py`; contextos con `from_args` / `from_api_params`
+- `etapas/8.-separa_bh_ip_cft.py` y `etapas/9.-agrupa_por_docente.py` son wrappers CLI sobre los servicios
+- Con `--yes`, mover y dry-run quedan en "no" (`confirm_option`): solo se aceptan las confirmaciones para continuar
 
 ## CLI
 - [ ] `python "etapas/8.-separa_bh_ip_cft.py" --help` sigue OK
@@ -29,15 +25,14 @@
 - [ ] Carpetas/archivos generados por etapa 8/9 sin cambios respecto a la ejecución previa
 
 ## Regresión
-- [ ] `pytest tests/test_stage_services_bridged.py -q`
-- [ ] `pytest tests/test_bridged_stages.py -q`
+- [ ] `pytest tests/test_stages_migradas.py tests/test_session_log.py -q`
 
 ## Casos borde
 - [ ] Etapa 9 sin hoja "Resumen Boletas" → mismo fallback/errores que antes
 - [ ] Etapa 8 con institución no mapeada → mismo comportamiento de advertencia/error
 
 ## Automatizado
-- [ ] `pytest tests/test_stage_services_bridged.py -q`
+- [ ] `pytest tests/test_stages_migradas.py tests/test_session_log.py -q`
 
 ## Veredicto
 PASS — implementar tras tests verdes

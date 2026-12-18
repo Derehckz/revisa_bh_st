@@ -1,18 +1,8 @@
 """Guardas del paso 1: plazos, dominio, vista previa y rebotes."""
 from __future__ import annotations
 
-import os
-import sys
-
-import pandas as pd
-
-_REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-_LIB = os.path.join(_REPO, "lib")
-for p in (_LIB, _REPO):
-    if p not in sys.path:
-        sys.path.insert(0, p)
-
 import email_templates as templates
+import pandas as pd
 import utils
 from stages.stage1 import mail as mail_ops
 from stages.stage1.service import _avisar_filas_duplicadas, _batch_preview_table

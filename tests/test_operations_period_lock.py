@@ -1,20 +1,15 @@
 """E3: PeriodLock aplicado a jobs (api/operations.py:start_stage_job)."""
 from __future__ import annotations
 
-import os
 import sys
 
+import config
+import period_lock
 import pytest
+from period_lock import PeriodLock
 
-_REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-for _p in (os.path.join(_REPO, "lib"), os.path.join(_REPO, "api"), _REPO):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
-
-import config  # noqa: E402
-import period_lock  # noqa: E402
-import operations as ops  # noqa: E402
-from period_lock import PeriodLock  # noqa: E402
+from api import job_store, state
+from api import operations as ops
 
 
 class _SyncThread:
@@ -31,7 +26,7 @@ class _SyncThread:
 @pytest.fixture(autouse=True)
 def _isolated_state(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "RAIZ", str(tmp_path), raising=False)
-    monkeypatch.setattr(ops, "_state_root", lambda: str(tmp_path))
+    monkeypatch.setattr(state, "raiz_estado", lambda: str(tmp_path))
     monkeypatch.setattr(ops.stage_commands, "check_prerequisites", lambda *a, **k: None)
     monkeypatch.setattr(
         ops.stage_commands,
@@ -39,13 +34,13 @@ def _isolated_state(tmp_path, monkeypatch):
         lambda *a, **k: [sys.executable, "-c", "pass"],
     )
     monkeypatch.setattr(ops.stage_commands, "primary_output_for_stage", lambda *a, **k: None)
-    ops._JOBS.clear()
-    ops._JOB_LOCKS.clear()
-    ops._LOADED = True
+    job_store._JOBS.clear()
+    job_store._JOB_LOCKS.clear()
+    job_store._LOADED = True
     period_lock._ACTIVE_LOCKS.clear()
     yield
-    ops._JOBS.clear()
-    ops._JOB_LOCKS.clear()
+    job_store._JOBS.clear()
+    job_store._JOB_LOCKS.clear()
     period_lock._ACTIVE_LOCKS.clear()
 
 
@@ -65,9 +60,27 @@ def test_start_stage_job_acquires_and_releases_lock_on_completion(monkeypatch):
     job = ops.start_stage_job(0, {"year": 2026, "month": "Julio"})
     assert job["status"] == "success"
     # El job síncrono ya terminó: el lock debe haberse liberado.
-    assert job["id"] not in ops._JOB_LOCKS
+    assert job["id"] not in job_store._JOB_LOCKS
     assert period_lock._ACTIVE_LOCKS.get(("2026", "Julio")) is None
 
     # Ahora un segundo job para el mismo período no debería toparse con lock.
     job2 = ops.start_stage_job(0, {"year": 2026, "month": "Julio"})
     assert job2["id"] != job["id"]
+
+
+def test_job_que_falla_con_excepcion_libera_lock_y_queda_fallido(monkeypatch):
+    monkeypatch.setattr(ops.threading, "Thread", _SyncThread)
+
+    def explota(*_a, **_k):
+        raise OSError("no se pudo lanzar el proceso")
+
+    monkeypatch.setattr(ops.subprocess, "Popen", explota)
+    with pytest.raises(OSError):
+        ops.start_stage_job(0, {"year": 2026, "month": "Julio"})
+
+    (job,) = job_store.list_jobs()
+    assert job["status"] == "failed"
+    assert job["return_code"] == -1
+    assert job["id"] not in job_store._JOB_LOCKS
+    assert period_lock._ACTIVE_LOCKS.get(("2026", "Julio")) is None
+    assert "no se pudo lanzar el proceso" in ops.read_job_log(job["id"])

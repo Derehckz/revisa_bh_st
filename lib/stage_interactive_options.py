@@ -5,12 +5,12 @@ import os
 from typing import Any
 
 import config
+from domain.periods import ruta_mes
 import schema_validator
-import stage_commands
 
 
 def _month_dir(year: int | str, month: str) -> str:
-    return os.path.join(config.RAIZ, str(year), month)
+    return ruta_mes(config.RAIZ, year, month)
 
 
 def _list_month_csv(year: int | str, month: str, month_path: str) -> list[dict[str, str]]:
@@ -116,9 +116,9 @@ def build_interactive_choices(stage_num: int, year: int, month: str) -> dict[str
         choices["solicitud_con_envios"] = _solicitud_tiene_envios(solicitud)
     if stage_num == 5:
         try:
-            from stage_operations import _plazo_recordatorio_cumplido
+            from period_ops import plazo_recordatorio_cumplido
 
-            choices["recordatorio_disponible"] = _plazo_recordatorio_cumplido(year, month)
+            choices["recordatorio_disponible"] = plazo_recordatorio_cumplido(year, month)
         except Exception:
             choices["recordatorio_disponible"] = False
     if stage_num == 5 and os.path.isfile(solicitud):
@@ -153,7 +153,6 @@ def enrich_params_schema(
     month: str,
     schema: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    month_path = _month_dir(year, month)
     choices = build_interactive_choices(stage_num, year, month)
     enriched: list[dict[str, Any]] = []
 

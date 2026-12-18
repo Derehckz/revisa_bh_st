@@ -1,18 +1,18 @@
-import { useEffect, useMemo, useState } from "react";
+import { useState } from "react";
 import { Download, Loader2 } from "lucide-react";
+import { downloadBlob, errorMessage } from "@/shared/api/client";
 import { useAppConfig } from "@/app/app-config";
 import { useFinalReport, usePagosReport, usePeriods } from "@/shared/api/queries";
-import {
-  defaultOperationPeriodKey,
-  resolveOperationPeriod,
-} from "@/shared/lib/default-period";
-import { cn, toCurrency } from "@/shared/lib/utils";
+import { useSelectedPeriod } from "@/shared/hooks/use-selected-period";
+import { toCurrency } from "@/shared/lib/display-format";
+import { cn } from "@/shared/lib/utils";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { ErrorState } from "@/shared/ui/error-state";
 import { PageHeader } from "@/shared/ui/page-header";
 import { Select } from "@/shared/ui/select";
 import { Button } from "@/shared/ui/button";
 import { TD, TH, Table, TableWrapper } from "@/shared/ui/table";
+import { useToast } from "@/shared/ui/toast";
 import { PagosReportPanel } from "./pagos-report-panel";
 
 function formatGeneratedAt(iso: string | null | undefined): string {
@@ -39,23 +39,12 @@ type TabId = "final" | "pagos";
 
 export function InformePage() {
   const { baseUrl, apiKey } = useAppConfig();
+  const { push } = useToast();
   const periods = usePeriods(baseUrl, apiKey);
-  const [selectedKey, setSelectedKey] = useState("");
+  const { selectedKey, setSelectedKey, selectedPeriod } = useSelectedPeriod(periods.data);
   const [tab, setTab] = useState<TabId>("final");
   const [downloadPending, setDownloadPending] = useState(false);
 
-  useEffect(() => {
-    if (!periods.data?.length) return;
-    const exists = periods.data.some((p) => `${p.year}-${p.month_name}` === selectedKey);
-    if (!selectedKey || !exists) {
-      setSelectedKey(defaultOperationPeriodKey(periods.data) || "");
-    }
-  }, [periods.data, selectedKey]);
-
-  const selectedPeriod = useMemo(
-    () => resolveOperationPeriod(periods.data ?? [], selectedKey),
-    [periods.data, selectedKey]
-  );
 
   const report = useFinalReport(baseUrl, apiKey, selectedPeriod?.year, selectedPeriod?.month_name);
   const pagos = usePagosReport(baseUrl, apiKey, selectedPeriod?.year, selectedPeriod?.month_name);
@@ -64,18 +53,14 @@ export function InformePage() {
     if (!selectedPeriod || !apiKey) return;
     setDownloadPending(true);
     try {
-      const url = `${baseUrl}/operations/period/file?year=${selectedPeriod.year}&month=${encodeURIComponent(selectedPeriod.month_name)}&filename=Solicitud.xlsx`;
-      const response = await fetch(url, { headers: { "x-api-key": apiKey } });
-      if (!response.ok) throw new Error("No se pudo descargar el archivo");
-      const blob = await response.blob();
-      const blobUrl = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = blobUrl;
-      a.download = `Solicitud_${selectedPeriod.year}_${selectedPeriod.month_name}.xlsx`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(blobUrl);
+      await downloadBlob(
+        baseUrl,
+        apiKey,
+        `/operations/period/file?year=${selectedPeriod.year}&month=${encodeURIComponent(selectedPeriod.month_name)}&filename=Solicitud.xlsx`,
+        { filename: `Solicitud_${selectedPeriod.year}_${selectedPeriod.month_name}.xlsx` }
+      );
+    } catch (e) {
+      push(`No se pudo descargar el archivo: ${errorMessage(e)}`, "error");
     } finally {
       setDownloadPending(false);
     }

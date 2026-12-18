@@ -1,0 +1,22 @@
+target-version = "py312"
+line-length = 120
+extend-exclude = ["frontend", "alembic/versions", "2026", "logs", ".state"]
+
+[lint]
+select = ["E4", "E7", "E9", "F", "B006", "B008", "UP035"]
+
+[lint.per-file-ignores]
+"etapas/*" = ["E402"]
+"tests/*" = ["E402"]
+"scripts/*" = ["E402"]
+"db/*.py" = ["E402"]
+"herramientas/*" = ["E402"]
+"main.py" = ["E402"]
+"alembic/env.py" = ["E402"]
+"api/app.py" = ["E402"]
+
+[lint.flake8-bugbear]
+extend-immutable-calls = [
+  "fastapi.Body", "fastapi.Depends", "fastapi.File", "fastapi.Form",
+  "fastapi.Header", "fastapi.Path", "fastapi.Query",
+]

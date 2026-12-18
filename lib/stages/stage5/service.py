@@ -1,19 +1,21 @@
 """Etapa 5 — correos de recepción (CLI + web)."""
 from __future__ import annotations
 
+import contextlib
+
 import json
-import logging
 import os
 import re
 
 import pandas as pd
 
 import config
+from domain.periods import mes_numero
 import utils
 from db.period_projector import project_dataframe
 from interaction.exceptions import SessionCancelled
 from interaction.port import InteractionPort
-from interaction.types import SupervisionMode
+from stages.session_log import log_de_etapa
 from outlook_utils import conectar_outlook_app
 import bh_excel_workbook
 from stages.context import Stage5Context
@@ -90,10 +92,15 @@ class Stage5Service:
                 updated += 1
         return updated
 
-    def run(
+    def run(self, ctx: Stage5Context, ui: InteractionPort, **kwargs) -> dict:
+        with contextlib.ExitStack() as pila:
+            return self._run(ctx, ui, pila, **kwargs)
+
+    def _run(
         self,
         ctx: Stage5Context,
         ui: InteractionPort,
+        pila: contextlib.ExitStack,
         *,
         dispatch_outbox: dict[int, int] | None = None,
         dispatch_only_indices: set[int] | None = None,
@@ -116,7 +123,7 @@ class Stage5Service:
         except ValueError as e:
             ui.log(str(e), level="error")
             return {"ok": False}
-        mes_num = config.MESES_ES.index(mes) + 1 if mes in config.MESES_ES else 0
+        mes_num = mes_numero(mes)
 
         ruta_mes = os.path.join(RAIZ, año, mes)
         ruta_excel = os.path.join(ruta_mes, "Solicitud.xlsx")
@@ -126,7 +133,7 @@ class Stage5Service:
 
         ruta_logs = os.path.join(ruta_mes, LOG_FOLDER_NAME)
         os.makedirs(ruta_logs, exist_ok=True)
-        utils.configurar_logging(os.path.join(ruta_logs, "envio_recepcion.log"))
+        pila.enter_context(log_de_etapa(os.path.join(ruta_logs, "envio_recepcion.log"), consola=not ctx.supervised))
 
         if not ui.confirm_yes_no(
             "Continuar",
@@ -162,7 +169,9 @@ class Stage5Service:
 
         from stages.recepcion_sync import reconcile_correo_recepcion_markers
 
-        reconciled = reconcile_correo_recepcion_markers(df, año=año, mes=mes)
+        reconciled = reconcile_correo_recepcion_markers(
+            df, año=año, mes=mes, clear_ledger=not modo_prueba
+        )
         if reconciled["cleared_markers"]:
             ui.log(
                 f"Se limpiaron {reconciled['cleared_markers']} marca(s) de recepción "
@@ -170,8 +179,10 @@ class Stage5Service:
                 level="info",
             )
 
-        sent_from_logs = self._sent_keys_from_logs(ruta_logs, año, mes)
-        restored_count = self._apply_log_sent_markers(df, año=año, mes=mes, sent_keys=sent_from_logs)
+        restored_count = 0
+        if not modo_prueba:
+            sent_from_logs = self._sent_keys_from_logs(ruta_logs, año, mes)
+            restored_count = self._apply_log_sent_markers(df, año=año, mes=mes, sent_keys=sent_from_logs)
         if restored_count > 0:
             ui.log(
                 f"Histórico: se marcaron {restored_count} fila(s) como enviadas según logs previos.",
@@ -321,7 +332,7 @@ class Stage5Service:
             else:
                 ui.log("No se pudo guardar Excel.", level="error")
                 return {"ok": False}
-        if mes_num > 0:
+        if mes_num > 0 and not modo_prueba:
             proj = project_dataframe(
                 year=int(año),
                 month_num=mes_num,

@@ -1,6 +1,8 @@
 """Etapa 1 — envío correo solicitud BH (núcleo compartido CLI + web)."""
 from __future__ import annotations
 
+import contextlib
+
 import logging
 import os
 
@@ -8,11 +10,13 @@ import pandas as pd
 
 import bh_excel_workbook
 import config
+from domain.periods import mes_numero
 import reminder_policy
 import schema_validator
 import utils
 from interaction.exceptions import SessionCancelled
 from interaction.port import InteractionPort
+from stages.session_log import log_de_etapa
 from interaction.types import SupervisionMode
 from stages.context import Stage1Context
 from stages.stage1 import mail as mail_ops
@@ -122,6 +126,10 @@ def _confirm_envio_message(
 
 class Stage1Service:
     def run(self, ctx: Stage1Context, ui: InteractionPort) -> dict:
+        with contextlib.ExitStack() as pila:
+            return self._run(ctx, ui, pila)
+
+    def _run(self, ctx: Stage1Context, ui: InteractionPort, pila: contextlib.ExitStack) -> dict:
         ui.header("Inicio — envío de correos solicitud BH", "Boletas de Honorarios")
 
         if not os.path.isfile(config.ARCHIVO_ADJUNTO):
@@ -178,7 +186,7 @@ class Stage1Service:
         ruta_logs = os.path.join(ruta_mes, "logs_envios")
         os.makedirs(ruta_logs, exist_ok=True)
         ruta_log_file = os.path.join(ruta_logs, "envio_boletas.log")
-        utils.configurar_logging(ruta_log_file)
+        pila.enter_context(log_de_etapa(ruta_log_file, consola=not ctx.supervised))
 
         ui.table(
             "Contexto de ejecución",
@@ -263,11 +271,7 @@ class Stage1Service:
                 try:
                     from db.period_projector import project_dataframe
 
-                    mes_num = (
-                        config.MESES_ES.index(mes_seleccionado) + 1
-                        if mes_seleccionado in config.MESES_ES
-                        else 0
-                    )
+                    mes_num = mes_numero(mes_seleccionado)
                     if mes_num > 0:
                         project_dataframe(
                             year=int(ano_seleccionado),
@@ -423,11 +427,7 @@ class Stage1Service:
             try:
                 from db.period_projector import project_dataframe
 
-                mes_num = (
-                    config.MESES_ES.index(mes_seleccionado) + 1
-                    if mes_seleccionado in config.MESES_ES
-                    else 0
-                )
+                mes_num = mes_numero(mes_seleccionado)
                 if mes_num < 1:
                     return
                 proj = project_dataframe(

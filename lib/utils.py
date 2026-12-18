@@ -7,13 +7,14 @@ import os
 import json
 import uuid
 import logging
-from datetime import datetime
+from datetime import UTC, datetime
 import contextvars
-from typing import Any, List, Optional
+from typing import Any, Optional
 
 from colorama import init as colorama_init
 import bh_errors
 import terminal_ui
+from domain import rut as domain_rut
 
 # Inicialización mínima para funciones utilitarias
 colorama_init(autoreset=True)
@@ -141,7 +142,7 @@ class _ContextFilter(logging.Filter):
 class _JsonFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         payload = {
-            "ts": datetime.utcnow().isoformat() + "Z",
+            "ts": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
             "level": record.levelname,
             "message": record.getMessage(),
             "logger": record.name,
@@ -252,11 +253,6 @@ def mostrar_contexto_ejecucion(
     return prompt_yes_no_s(confirm_message, default="n")
 
 
-def seleccionar_opcion(lista: List[Any], mensaje: str, icono: str = "") -> Any:
-    """Selector de opciones en consola (retorna el elemento seleccionado)."""
-    return terminal_ui.seleccionar_opcion(lista, mensaje, icono)
-
-
 def email_from_cell(value: Any) -> str:
     """Normaliza una celda de correo (NaN/None/'nan' → vacío)."""
     if value is None:
@@ -334,16 +330,12 @@ def find_element_ignore_ns(root: Any, tag_name: str) -> Optional[Any]:
 
 def normalizar_rut_digits(rut: Optional[str]) -> str:
     """Devuelve solo los dígitos del RUT (quita puntos, guiones, DV y espacios)."""
-    if rut is None:
-        return ''
-    return re.sub(r"\D", "", str(rut))
+    return domain_rut.solo_digitos(rut)
 
 
 def normalizar_rut_con_dv(rut: Optional[str]) -> str:
     """Normaliza un RUT dejando DV si existe (quita puntos/espacios/nbsp)."""
-    if rut is None:
-        return ''
-    return re.sub(r'[\.\-\s\u00A0]', '', str(rut)).upper()
+    return domain_rut.limpiar(rut)
 
 
 def resolver_conflicto(ruta_original: str, politica: Optional[str] = None) -> Optional[str]:
@@ -531,7 +523,7 @@ def write_run_summary(run_id: str, payload: dict) -> str:
 
     base = {
         "run_id": run_id,
-        "written_at": datetime.utcnow().isoformat() + "Z",
+        "written_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
     }
     base.update(payload or {})
     with open(summary_path, "w", encoding="utf-8") as fh:
@@ -573,36 +565,6 @@ def asegurar_utf8_salida() -> None:
             sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
         pass
-
-
-def configurar_logging(ruta_log_file: str) -> None:
-    """Configura logging compatible + JSON paralelo con run_id/correlation_id."""
-    from rich.logging import RichHandler
-
-    asegurar_utf8_salida()
-    os.makedirs(os.path.dirname(ruta_log_file), exist_ok=True)
-
-    logger = logging.getLogger()
-    logger.setLevel(logging.INFO)
-    logger.handlers.clear()
-
-    context_filter = _ContextFilter()
-
-    rich_handler = RichHandler(rich_tracebacks=True, markup=True)
-    rich_handler.setFormatter(logging.Formatter("%(message)s", datefmt="[%X]"))
-    rich_handler.addFilter(context_filter)
-    logger.addHandler(rich_handler)
-
-    text_file_handler = logging.FileHandler(ruta_log_file, encoding="utf-8")
-    text_file_handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
-    text_file_handler.addFilter(context_filter)
-    logger.addHandler(text_file_handler)
-
-    json_log_path = os.path.splitext(ruta_log_file)[0] + ".jsonl"
-    json_file_handler = logging.FileHandler(json_log_path, encoding="utf-8")
-    json_file_handler.setFormatter(_JsonFormatter())
-    json_file_handler.addFilter(context_filter)
-    logger.addHandler(json_file_handler)
 
 
 def resolve_año_mes(

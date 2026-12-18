@@ -1,7 +1,6 @@
 """Tests de apertura local segura."""
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 import local_open

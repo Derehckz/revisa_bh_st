@@ -5,7 +5,6 @@ from typing import Any
 
 import logging
 
-from interaction.exceptions import SessionCancelled
 from interaction.port import InteractionPort, PromptRequest, PromptResponse
 from interaction.session_bus import SessionBus
 

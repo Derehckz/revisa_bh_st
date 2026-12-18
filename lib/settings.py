@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import os
 from functools import lru_cache
-from typing import Dict
 
 
 def _parse_env_line(line: str) -> tuple[str, str] | None:
@@ -26,8 +25,8 @@ def _parse_env_line(line: str) -> tuple[str, str] | None:
 
 
 @lru_cache(maxsize=1)
-def _load_dotenv_file() -> Dict[str, str]:
-    values: Dict[str, str] = {}
+def _load_dotenv_file() -> dict[str, str]:
+    values: dict[str, str] = {}
     _root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
     env_path = os.path.join(_root, ".env")
     if not os.path.isfile(env_path):

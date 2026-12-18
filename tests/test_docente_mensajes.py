@@ -1,17 +1,9 @@
 """Mensajes de observación en lenguaje del docente."""
 from __future__ import annotations
 
-import os
-import sys
 import unittest
 
-_REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-_LIB = os.path.join(_REPO, "lib")
-for _p in (_LIB, _REPO):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
-
-from stages.docente_mensajes import (  # noqa: E402
+from stages.docente_mensajes import (
     detalle_descartes_docente,
     explicar_descarte_docente,
     observacion_principal_docente,

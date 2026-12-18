@@ -2,18 +2,12 @@ import type { OperationJob } from "@/shared/api/types";
 import { Badge } from "@/shared/ui/badge";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { cn } from "@/shared/lib/utils";
+import { statusTone } from "@/shared/lib/status-tone";
 
 type Props = {
   jobs: OperationJob[];
   selectedJobId: string | null;
   onSelect: (job: OperationJob) => void;
-};
-
-const STATUS_TONE: Record<string, "default" | "success" | "danger" | "warning"> = {
-  running: "warning",
-  success: "success",
-  failed: "danger",
-  unknown: "default",
 };
 
 function formatWhen(iso?: string | null) {
@@ -53,7 +47,7 @@ export function PeriodJobsList({ jobs, selectedJobId, onSelect }: Props) {
               )}
             >
               <div className="flex flex-wrap items-center gap-2">
-                <Badge tone={STATUS_TONE[job.status] ?? "default"}>{job.status}</Badge>
+                <Badge tone={statusTone(job.status)}>{job.status}</Badge>
                 <span className="text-2xs font-medium uppercase tracking-wide text-muted-foreground">
                   Paso {job.stage_num ?? 0}
                 </span>

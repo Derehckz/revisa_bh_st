@@ -6,57 +6,8 @@ on:
   pull_request:
 
 jobs:
-  quality-gates:
+  backend:
     runs-on: ubuntu-latest
-
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_USER: boletas_app
-          POSTGRES_PASSWORD: boletas123
-          POSTGRES_DB: boletas_honorarios
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U boletas_app -d boletas_honorarios"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-
-    env:
-      BH_DB_HOST: localhost
-      BH_DB_PORT: "5432"
-      BH_DB_NAME: boletas_honorarios
-      BH_DB_USER: boletas_app
-      BH_DB_PASSWORD: boletas123
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install quality dependencies
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install sqlalchemy psycopg[binary] alembic fastapi uvicorn
-
-      - name: Compile Python modules
-        run: python -m compileall api db lib etapas herramientas main.py
-
-      - name: Apply DB migrations
-        run: python -m alembic upgrade head
-
-      - name: Validate migration drift
-        run: python -m alembic check
-
-  api-tests:
-    runs-on: ubuntu-latest
-    needs: quality-gates
 
     services:
       postgres:
@@ -81,6 +32,7 @@ jobs:
       BH_DB_PASSWORD: boletas123
       BH_API_KEY: test-key
       BH_API_RATE_LIMIT_ENABLED: "0"
+      BH_RAIZ: ${{ github.workspace }}/.ci-raiz
 
     steps:
       - name: Checkout
@@ -90,23 +42,56 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
 
-      - name: Install API test dependencies
+      - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install sqlalchemy psycopg[binary] alembic fastapi uvicorn pytest httpx
+          python -m pip install -r requirements.txt -r requirements-dev.txt
 
-      - name: Run DB migrations
+      - name: Prepare BH_RAIZ
+        run: mkdir -p "$BH_RAIZ"
+
+      - name: Lint (ruff)
+        run: python -m ruff check .
+
+      - name: Compile Python modules
+        run: python -m compileall -q api db lib etapas herramientas main.py
+
+      - name: Apply DB migrations
         run: python -m alembic upgrade head
 
-      - name: Run tests (sin correos ni Outlook)
-        run: |
-          python -m pytest -q \
-            tests/api/test_api_endpoints.py \
-            tests/test_cli_entrypoints.py \
-            tests/test_bridged_stages.py \
-            tests/test_interaction_adapter.py \
-            tests/test_stage_commands.py \
-            tests/test_stage5_stage7_service.py \
-            tests/test_interactive_validation.py \
-            tests/test_stage10_progress.py
+      - name: Validate migration drift
+        run: python -m alembic check
+
+      - name: Run full test suite (sin correos ni Outlook)
+        run: python -m pytest -q
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build
+        run: npm run build

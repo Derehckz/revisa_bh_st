@@ -1,4 +1,5 @@
 import { CheckCircle2, Loader2, XCircle } from "lucide-react";
+import { downloadBlob, errorMessage } from "@/shared/api/client";
 import type { OperationJob } from "@/shared/api/types";
 import { Badge } from "@/shared/ui/badge";
 import { Button } from "@/shared/ui/button";
@@ -23,7 +24,7 @@ type Props = {
   apiKey: string;
   selectedJob: OperationJob | null;
   logs: string;
-  logsRef: React.RefObject<HTMLDivElement | null>;
+  logsRef: React.RefObject<HTMLDivElement>;
   progress: { current: number; total: number; percent: number };
   showOutputButton?: boolean;
 };
@@ -41,18 +42,9 @@ export function JobStatusPanel({
 
   async function openProtectedFile(path: string) {
     try {
-      const response = await fetch(`${baseUrl}${path}`, {
-        headers: { "x-api-key": apiKey },
-      });
-      if (!response.ok) {
-        push(`No se pudo abrir archivo (${response.status}).`, "error");
-        return;
-      }
-      const blob = await response.blob();
-      const blobUrl = URL.createObjectURL(blob);
-      window.open(blobUrl, "_blank", "noopener,noreferrer");
-    } catch {
-      push("No se pudo abrir archivo.", "error");
+      await downloadBlob(baseUrl, apiKey, path, { mode: "open" });
+    } catch (e) {
+      push(`No se pudo abrir archivo: ${errorMessage(e)}`, "error");
     }
   }
 

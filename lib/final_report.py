@@ -9,6 +9,7 @@ from datetime import datetime
 from typing import Any
 
 import config
+from domain.periods import ruta_mes
 import ops_execution_history
 
 _SHEET_CANDIDATES = ("Resumen Boletas", "Resumen de Boletas", "ResumenBoletas")
@@ -30,7 +31,7 @@ _COL_MAP = {
 
 
 def _month_dir(year: int | str, month: str) -> str:
-    return os.path.join(config.RAIZ, str(year), str(month).strip())
+    return ruta_mes(config.RAIZ, year, month)
 
 
 def _parse_log_ts(path: str) -> str | None:

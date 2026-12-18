@@ -1,11 +1,12 @@
-"""Orquestador de jobs de etapas del pipeline (consola equivalente vía subprocess)."""
+"""Operaciones del período para la API y orquestador de jobs de etapas (consola vía subprocess).
+
+El registro de jobs vive en ``api.job_store``; mantenimiento en ``api.maintenance``;
+la cola de correos en ``api.outbox_ops``.
+"""
 from __future__ import annotations
 
-import json
-import io
 import os
 import subprocess
-import sys
 import threading
 import uuid
 from datetime import UTC, datetime
@@ -15,104 +16,16 @@ import config
 import ops_execution_history
 import stage_commands
 import stage_interactive_options
-import stage_operations
+import period_ops
 import stage_ui_guides
-from settings import get_setting
+from api import job_store, run_tracking
 from period_lock import PeriodLock, PeriodLockError
 
 _REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-_JOBS: dict[str, dict] = {}
-_JOBS_LOCK = threading.Lock()
-_LOADED = False
-# Locks de período por job_id (no persistidos; viven mientras el proceso API esté arriba).
-_JOB_LOCKS: dict[str, PeriodLock] = {}
-_JOB_LOCKS_LOCK = threading.Lock()
-
-
-def _store_job_lock(job_id: str, lock: PeriodLock) -> None:
-    with _JOB_LOCKS_LOCK:
-        _JOB_LOCKS[job_id] = lock
-
-
-def _release_job_lock(job_id: str) -> None:
-    with _JOB_LOCKS_LOCK:
-        lock = _JOB_LOCKS.pop(job_id, None)
-    if lock is not None:
-        try:
-            lock.release()
-        except Exception:
-            pass
 
 
 class StageNotEnabledError(ValueError):
     """La etapa existe pero aún no está habilitada para arranque vía API."""
-
-
-def _state_root() -> str:
-    return os.path.abspath(get_setting("BH_RAIZ", _REPO_ROOT))
-
-
-def _jobs_dir() -> str:
-    path = os.path.join(_state_root(), ".state", "ops-jobs")
-    os.makedirs(path, exist_ok=True)
-    return path
-
-
-def _job_meta_path(job_id: str) -> str:
-    return os.path.join(_jobs_dir(), f"{job_id}.json")
-
-
-def _ensure_jobs_loaded() -> None:
-    global _LOADED
-    if _LOADED:
-        return
-    jobs_dir = _jobs_dir()
-    for name in os.listdir(jobs_dir):
-        if not name.endswith(".json"):
-            continue
-        path = os.path.join(jobs_dir, name)
-        try:
-            with open(path, encoding="utf-8") as f:
-                job = json.load(f)
-            if job.get("status") == "running":
-                pid = job.get("pid")
-                if pid and _pid_alive(pid):
-                    pass
-                else:
-                    job["status"] = "failed"
-                    job["finished_at"] = job.get("finished_at") or datetime.now(UTC).isoformat()
-                    job["return_code"] = job.get("return_code") if job.get("return_code") is not None else -1
-                    _persist_job(job)
-            _JOBS[job["id"]] = job
-        except (OSError, json.JSONDecodeError, KeyError):
-            continue
-    _LOADED = True
-
-
-def _pid_alive(pid: int) -> bool:
-    if os.name == "nt":
-        try:
-            import ctypes
-
-            kernel = ctypes.windll.kernel32
-            handle = kernel.OpenProcess(0x1000, False, int(pid))
-            if handle:
-                kernel.CloseHandle(handle)
-                return True
-            return False
-        except Exception:
-            return False
-    try:
-        os.kill(pid, 0)
-        return True
-    except OSError:
-        return False
-
-
-def _persist_job(job: dict) -> None:
-    path = _job_meta_path(job["id"])
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(job, f, ensure_ascii=False, indent=2)
 
 
 def _month_path(year: int, month: str) -> str:
@@ -120,20 +33,20 @@ def _month_path(year: int, month: str) -> str:
 
 
 def list_stages() -> dict:
-    _ensure_jobs_loaded()
+    job_store.ensure_loaded()
     return {"stages": stage_commands.list_stages_metadata()}
 
 
 def list_stage_options(stage_num: int, year: int, month: str) -> dict:
-    _ensure_jobs_loaded()
+    job_store.ensure_loaded()
     stage = stage_commands.get_stage(stage_num)
     if not stage:
         raise ValueError(f"Etapa inválida: {stage_num}")
 
-    checklist = stage_operations.prerequisite_checklist(stage_num, year, month)
-    prereq = stage_operations.prerequisites_summary(checklist)
-    period_jobs = _jobs_for_period(year, month)
-    running = _running_job_for_period(year, month, jobs=period_jobs)
+    checklist = period_ops.prerequisite_checklist(stage_num, year, month)
+    prereq = period_ops.prerequisites_summary(checklist)
+    period_jobs = job_store.jobs_for_period(year, month)
+    running = job_store.running_job_for_period(year, month, jobs=period_jobs)
 
     base: dict[str, Any] = {
         "stage_num": stage_num,
@@ -141,13 +54,13 @@ def list_stage_options(stage_num: int, year: int, month: str) -> dict:
         "month": month,
         "prerequisites": prereq,
         "checklist": checklist,
-        "warnings": stage_operations.warnings_for_stage(stage_num, year, month),
-        "estimated_outputs": stage_operations.estimated_outputs_for_stage(stage_num, year, month),
-        "ui_status": stage_operations.ui_status_for_stage(
+        "warnings": period_ops.warnings_for_stage(stage_num, year, month),
+        "estimated_outputs": period_ops.estimated_outputs_for_stage(stage_num, year, month),
+        "ui_status": period_ops.ui_status_for_stage(
             stage_num, year, month, jobs=period_jobs, running_job=running
         ),
         "enabled_for_api": stage_num in stage_commands.API_ENABLED_STAGES,
-        "period_kpis": stage_operations.period_summary(year, month),
+        "period_kpis": period_ops.period_summary(year, month),
         "running_job": (
             {"id": running["id"], "stage_num": running.get("stage_num")}
             if running
@@ -203,13 +116,13 @@ def list_stage_options(stage_num: int, year: int, month: str) -> dict:
 
 
 def period_overview(year: int, month: str) -> dict:
-    _ensure_jobs_loaded()
-    jobs = _jobs_for_period(year, month, limit=80)
-    return stage_operations.period_overview(year, month, jobs=jobs)
+    job_store.ensure_loaded()
+    jobs = job_store.jobs_for_period(year, month, limit=80)
+    return period_ops.period_overview(year, month, jobs=jobs)
 
 
 def excel_avance(year: int, month: str, *, row_limit: int = 500) -> dict:
-    return stage_operations.excel_avance(year, month, row_limit=row_limit)
+    return period_ops.excel_avance(year, month, row_limit=row_limit)
 
 
 def final_report(year: int, month: str) -> dict:
@@ -222,86 +135,6 @@ def pagos_report(year: int, month: str) -> dict:
     import pagos_report as pagos_report_module
 
     return pagos_report_module.period_pagos_report(year, month)
-
-
-def backfill_periods(
-    *,
-    year: int,
-    month: str | None = None,
-    run_migrations: bool = True,
-) -> dict:
-    """Importa Excel→DB + snapshots informe/pagos para uno o todos los meses del año."""
-    import period_snapshots
-    from db import db_maintenance
-
-    migration = db_maintenance.run_alembic_upgrade() if run_migrations else None
-    months: list[str] = []
-    if month:
-        months = [str(month).strip().capitalize()]
-    else:
-        year_dir = os.path.join(config.RAIZ, str(year))
-        if os.path.isdir(year_dir):
-            for name in sorted(os.listdir(year_dir)):
-                sol = os.path.join(year_dir, name, "Solicitud.xlsx")
-                if os.path.isfile(sol):
-                    months.append(name)
-
-    results: list[dict] = []
-    for m in months:
-        try:
-            verify = period_verify(
-                year,
-                m,
-                run_migrations=False,
-                run_consistency=False,
-            )
-            snaps = verify.get("snapshots") or {}
-            has_data = bool(
-                (snaps.get("informe") or {}).get("ok")
-                or (snaps.get("pagos") or {}).get("ok")
-                or (verify.get("import_stats") or {}).get("boletas_upserted")
-                or (verify.get("projection") or {}).get("projected")
-            )
-            # Compare Excel/DB puede tener diferencias sin impedir lectura histórica.
-            results.append(
-                {
-                    "month": m,
-                    "ok": bool(has_data or verify.get("ok")),
-                    "aligned": bool(verify.get("ok")),
-                    "verify": verify,
-                }
-            )
-        except Exception as exc:
-            # Aún intentar snapshots si el período existe
-            try:
-                snaps = period_snapshots.sync_snapshots_for_period(year, m, prefer_freeze=True)
-                has_snap = bool(
-                    (snaps.get("informe") or {}).get("ok")
-                    or (snaps.get("pagos") or {}).get("ok")
-                )
-            except Exception as snap_exc:
-                snaps = {"error": str(snap_exc)}
-                has_snap = False
-            results.append(
-                {
-                    "month": m,
-                    "ok": has_snap,
-                    "aligned": False,
-                    "error": str(exc),
-                    "snapshots": snaps,
-                }
-            )
-
-    ok_count = sum(1 for r in results if r.get("ok"))
-    return {
-        "ok": ok_count == len(results) and len(results) > 0,
-        "year": year,
-        "months": months,
-        "ok_count": ok_count,
-        "total": len(results),
-        "migration": migration,
-        "results": results,
-    }
 
 
 def monthly_checklist(year: int, month: str) -> dict:
@@ -337,31 +170,23 @@ def mark_contabilidad(
     )
 
 
-def list_audit_events(*, year: int | None = None, month: str | None = None, limit: int = 100) -> dict:
-    from db import audit
-
-    return {"events": audit.list_events(year=year, month=month, limit=limit)}
-
-
-def create_db_backup(*, operator: str | None = None) -> dict:
-    from db import db_maintenance
-
-    result = db_maintenance.create_postgres_backup()
-    from db import audit
-
-    audit.record_event(
-        action="db.backup",
-        operator=operator,
-        entity="postgres",
-        detail={"path": result.get("path"), "size_bytes": result.get("size_bytes")},
-    )
-    return result
+def inbox_gaps_scan(
+    year: int, month: str, *, fecha_inicio: str | None = None, fecha_fin: str | None = None
+) -> dict:
+    return period_ops.inbox_gaps_scan(year, month, fecha_inicio=fecha_inicio, fecha_fin=fecha_fin)
 
 
-def list_db_backups() -> dict:
-    from db import db_maintenance
-
-    return db_maintenance.list_postgres_backups()
+def default_maestro_path(year: int, month: str, filename: str | None = None) -> str | None:
+    """Ruta del maestro indicado, o del primer .xlsx del mes que no sea la Solicitud."""
+    month_dir = _month_path(year, str(month).strip().capitalize())
+    if filename:
+        return os.path.join(month_dir, os.path.basename(filename))
+    files = [
+        f
+        for f in (os.listdir(month_dir) if os.path.isdir(month_dir) else [])
+        if f.lower().endswith(".xlsx") and f.casefold() != "solicitud.xlsx"
+    ]
+    return os.path.join(month_dir, files[0]) if files else None
 
 
 def validate_maestro_file(path: str) -> dict:
@@ -381,109 +206,6 @@ def period_sync_status(year: int, month: str, *, refresh: bool = False) -> dict:
     return sync_status.period_sync_status(year, month)
 
 
-def db_migrate() -> dict:
-    """Aplica migraciones Alembic pendientes."""
-    from db import db_maintenance
-
-    return db_maintenance.run_alembic_upgrade()
-
-
-def db_consistency_check(*, limit: int = 20) -> dict:
-    """Chequeo global de integridad del dominio."""
-    from db import db_maintenance
-
-    return db_maintenance.consistency_check(limit=limit)
-
-
-def server_restart(*, port: int = 8000) -> dict:
-    """Reinicia el servidor BH (Windows, misma máquina)."""
-    import server_restart as server_restart_mod
-
-    return server_restart_mod.restart_server(port=port)
-
-
-def period_verify(
-    year: int,
-    month: str,
-    *,
-    run_migrations: bool = True,
-    run_consistency: bool = True,
-    consistency_limit: int = 20,
-) -> dict:
-    """
-    Verificación web de período:
-    - migraciones DB (opcional)
-    - importa snapshot Excel->DB
-    - reproyecta estado canónico
-    - compara Excel vs DB
-    - métricas del período y consistencia global (opcional)
-    """
-    import pandas as pd
-    from db import compare_excel_db
-    from db import db_maintenance
-    from db import import_excel_snapshot
-    from db.period_projector import project_dataframe
-
-    migration: dict[str, Any] | None = None
-    if run_migrations:
-        migration = db_maintenance.run_alembic_upgrade()
-
-    month_dir = _month_path(year, month)
-    solicitud = os.path.join(month_dir, "Solicitud.xlsx")
-    if not os.path.isfile(solicitud):
-        raise FileNotFoundError(f"No existe {solicitud}")
-
-    sheet = import_excel_snapshot.detect_solicitud_sheet(solicitud)
-    import_stats = import_excel_snapshot.run_import(
-        path=solicitud,
-        sheet_solicitud=sheet,
-        sheet_resumen="Resumen Boletas",
-        anio=year,
-        mes_nombre=month,
-    )
-    df = pd.read_excel(solicitud, sheet_name=sheet, engine="openpyxl")
-    mes_num = config.MESES_ES.index(month) + 1 if month in config.MESES_ES else 0
-    projection = {"projected": 0, "failed": 0}
-    if mes_num > 0 and df is not None:
-        projection = project_dataframe(
-            year=year,
-            month_num=mes_num,
-            month_name=month,
-            df=df,
-        )
-    dedupe = db_maintenance.dedupe_period_boletas(year=year, month=month)
-    compare_stats = compare_excel_db.compare_period(year=year, month=month, sheet=sheet)
-    period_stats = db_maintenance.period_check(year, month)
-    consistency: dict[str, Any] | None = None
-    if run_consistency:
-        consistency = db_maintenance.consistency_check(limit=consistency_limit)
-
-    aligned = compare_stats.get("differences", 0) == 0
-    snapshots: dict[str, Any] | None = None
-    try:
-        import period_snapshots
-
-        snapshots = period_snapshots.sync_snapshots_for_period(year, month, prefer_freeze=True)
-    except Exception as exc:
-        snapshots = {"ok": False, "error": str(exc)}
-
-    return {
-        "ok": aligned and (consistency is None or consistency.get("ok", True)),
-        "year": year,
-        "month": month,
-        "solicitud": solicitud,
-        "sheet": sheet,
-        "migration": migration,
-        "import_stats": import_stats,
-        "projection": projection,
-        "dedupe": dedupe,
-        "compare": compare_stats,
-        "period_check": period_stats,
-        "consistency": consistency,
-        "snapshots": snapshots,
-    }
-
-
 def export_period_snapshot_excel(year: int, month: str) -> tuple[str, bytes]:
     """Exporta Solicitud.xlsx detallada desde PostgreSQL."""
     import solicitud_export
@@ -491,69 +213,18 @@ def export_period_snapshot_excel(year: int, month: str) -> tuple[str, bytes]:
     return solicitud_export.export_solicitud_excel(year, month)
 
 
-def _jobs_for_period(year: int | str, month: str, limit: int = 80) -> list[dict]:
-    with _JOBS_LOCK:
-        jobs = list(_JOBS.values())
-    jobs = [
-        j
-        for j in jobs
-        if str(j.get("year")) == str(year) and str(j.get("month")) == month
-    ]
-    jobs.sort(key=lambda j: j.get("created_at", ""), reverse=True)
-    return [dict(j) for j in jobs[:limit]]
-
-
-def _running_job_for_period(
-    year: int | str,
-    month: str,
-    *,
-    jobs: list[dict] | None = None,
-) -> dict | None:
-    jobs = jobs if jobs is not None else _jobs_for_period(year, month)
-    for j in jobs:
-        if j.get("status") == "running":
-            return j
-    return None
-
-
 def get_job_artifacts(job_id: str) -> list[dict]:
     job = get_job(job_id)
     if not job:
         return []
-    return stage_operations.artifacts_for_job(job)
+    return period_ops.artifacts_for_job(job)
 
 
 def get_job_artifact_path(job_id: str, artifact_id: str) -> str | None:
     job = get_job(job_id)
     if not job:
         return None
-    return stage_operations.resolve_job_artifact_path(job, artifact_id)
-
-
-def outbox_stats() -> dict:
-    import email_outbox
-
-    return {"by_status": email_outbox.stats_by_status()}
-
-
-def outbox_list_rows(*, status: str | None = None, limit: int = 50) -> list[dict]:
-    import email_outbox
-
-    return email_outbox.list_rows(status=status or None, limit=limit)
-
-
-def outbox_dispatch_com(*, limit: int = 30, dry_run: bool = False) -> dict:
-    import outbox_com_dispatch
-
-    ok, fail, skip = outbox_com_dispatch.dispatch_pending_com(limit=limit, dry_run=dry_run)
-    return {"ok": ok, "failed": fail, "dry_skipped": skip}
-
-
-def outbox_reopen_failed(*, limit: int = 200) -> dict:
-    import email_outbox
-
-    n = email_outbox.reopen_failed_as_pending(limit=limit)
-    return {"reopened": n}
+    return period_ops.resolve_job_artifact_path(job, artifact_id)
 
 
 def preview_step0_arrastre(year: int, month: str) -> dict:
@@ -602,61 +273,92 @@ def list_step0_options(year: int, month: str) -> dict:
 
 
 def _run_job(job_id: str, cmd: list[str], cwd: str, log_path: str, env: dict[str, str]) -> None:
-    with open(log_path, "w", encoding="utf-8") as log_file:
-        log_file.write(f"[{datetime.now(UTC).isoformat()}] START {' '.join(cmd)}\n")
-        child_env = env.copy()
-        child_env["PYTHONIOENCODING"] = "utf-8:replace"
-        child_env["PYTHONUTF8"] = "1"
-        child_env["RICH_DISABLE_LEGACY_WINDOWS"] = "1"
-        child_env["TERM"] = "xterm-256color"
-        process = subprocess.Popen(
-            cmd,
-            cwd=cwd,
-            env=child_env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        )
-        with _JOBS_LOCK:
-            job = _JOBS.get(job_id)
-            if job:
-                job["pid"] = process.pid
-                _persist_job(job)
-        if process.stdout is not None:
-            for line in process.stdout:
-                log_file.write(line)
-                log_file.flush()
-        return_code = process.wait()
-        finished = datetime.now(UTC).isoformat()
-        with _JOBS_LOCK:
-            job = _JOBS.get(job_id)
-            if job:
-                job["status"] = "success" if return_code == 0 else "failed"
-                job["return_code"] = return_code
-                job["finished_at"] = finished
-                _persist_job(job)
-                try:
-                    from db import audit
+    job = job_store.snapshot(job_id)
+    corrida = run_tracking.iniciar_corrida(
+        run_id=f"job-{job_id}",
+        year=job.get("year"),
+        month=job.get("month"),
+        stage_num=job.get("stage_num", 0),
+        mode="JOB",
+        triggered_by=job.get("operator") or job.get("triggered_by"),
+    )
+    return_code = -1
+    try:
+        with open(log_path, "w", encoding="utf-8") as log_file:
+            try:
+                return_code = _run_job_body(job_id, cmd, cwd, log_file, env)
+            except Exception as exc:
+                log_file.write(f"\n[ERROR] {exc}\n")
+                raise
+            finally:
+                _finish_job(job_id, return_code, corrida, log_file)
+    finally:
+        job_store.release_lock(job_id)
 
-                    audit.record_event(
-                        action=f"job.{job['status']}",
-                        operator=job.get("operator") or job.get("triggered_by"),
-                        period_year=int(job["year"]) if job.get("year") is not None else None,
-                        period_month=job.get("month"),
-                        entity="job",
-                        entity_id=job_id,
-                        detail={
-                            "stage_num": job.get("stage_num"),
-                            "return_code": return_code,
-                            "type": job.get("type"),
-                        },
-                    )
-                except Exception:
-                    pass
-        _release_job_lock(job_id)
-        log_file.write(f"\n[{finished}] END return_code={return_code}\n")
+
+def _run_job_body(job_id: str, cmd: list[str], cwd: str, log_file, env: dict[str, str]) -> int:
+    log_file.write(f"[{datetime.now(UTC).isoformat()}] START {' '.join(cmd)}\n")
+    child_env = env.copy()
+    child_env["PYTHONIOENCODING"] = "utf-8:replace"
+    child_env["PYTHONUTF8"] = "1"
+    child_env["RICH_DISABLE_LEGACY_WINDOWS"] = "1"
+    child_env["TERM"] = "xterm-256color"
+    process = subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        env=child_env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    job_store.update(job_id, pid=process.pid)
+    if process.stdout is not None:
+        for line in process.stdout:
+            log_file.write(line)
+            log_file.flush()
+    return process.wait()
+
+
+def _finish_job(job_id: str, return_code: int, corrida: tuple, log_file) -> None:
+    """Cierra la corrida, revisa la base y marca el job; corre también si el job falló con excepción."""
+    run_tracking.terminar_corrida(
+        corrida,
+        run_tracking.estado_de_codigo(return_code),
+        None if return_code == 0 else {"error": f"returncode={return_code}"},
+    )
+    if return_code == 0:
+        job = job_store.snapshot(job_id)
+        for aviso in run_tracking.revisar_consistencia(job.get("year"), job.get("month")):
+            log_file.write(f"[BD] {aviso}\n")
+    finished = datetime.now(UTC).isoformat()
+    job = job_store.update(
+        job_id,
+        status="success" if return_code == 0 else "failed",
+        return_code=return_code,
+        finished_at=finished,
+    )
+    if job:
+        try:
+            from db import audit
+
+            audit.record_event(
+                action=f"job.{job['status']}",
+                operator=job.get("operator") or job.get("triggered_by"),
+                period_year=int(job["year"]) if job.get("year") is not None else None,
+                period_month=job.get("month"),
+                entity="job",
+                entity_id=job_id,
+                detail={
+                    "stage_num": job.get("stage_num"),
+                    "return_code": return_code,
+                    "type": job.get("type"),
+                },
+            )
+        except Exception:
+            pass
+    log_file.write(f"\n[{finished}] END return_code={return_code}\n")
 
 
 def _job_type(stage_num: int) -> str:
@@ -668,7 +370,7 @@ def _job_type(stage_num: int) -> str:
 
 
 def start_stage_job(stage_num: int, params: dict[str, Any]) -> dict:
-    _ensure_jobs_loaded()
+    job_store.ensure_loaded()
 
     if stage_num not in stage_commands.API_ENABLED_STAGES:
         raise StageNotEnabledError(
@@ -701,7 +403,7 @@ def start_stage_job(stage_num: int, params: dict[str, Any]) -> dict:
 
     stage_commands.check_prerequisites(stage_num, year, month)
 
-    running = _running_job_for_period(year, month)
+    running = job_store.running_job_for_period(year, month)
     if running:
         raise ValueError(
             f"Ya hay un job en ejecución para {month} {year} "
@@ -731,7 +433,7 @@ def start_stage_job(stage_num: int, params: dict[str, Any]) -> dict:
             api_mode=True,
         )
 
-        jobs_dir = _jobs_dir()
+        jobs_dir = job_store.jobs_dir()
         job_id = uuid.uuid4().hex[:12]
         log_path = os.path.join(jobs_dir, f"{job_id}.log")
 
@@ -784,11 +486,9 @@ def start_stage_job(stage_num: int, params: dict[str, Any]) -> dict:
         period_lock.release()
         raise
 
-    _store_job_lock(job_id, period_lock)
+    job_store.store_lock(job_id, period_lock)
 
-    with _JOBS_LOCK:
-        _JOBS[job_id] = job
-        _persist_job(job)
+    job_store.add(job)
 
     worker = threading.Thread(
         target=_run_job,
@@ -820,19 +520,7 @@ def start_step0_job(
 
 
 def get_job(job_id: str) -> dict | None:
-    _ensure_jobs_loaded()
-    with _JOBS_LOCK:
-        job = _JOBS.get(job_id)
-    if job:
-        return dict(job)
-    path = _job_meta_path(job_id)
-    if not os.path.isfile(path):
-        return None
-    with open(path, encoding="utf-8") as f:
-        job = json.load(f)
-    with _JOBS_LOCK:
-        _JOBS[job_id] = job
-    return dict(job)
+    return job_store.get(job_id)
 
 
 def list_jobs(
@@ -841,19 +529,7 @@ def list_jobs(
     year: int | str | None = None,
     month: str | None = None,
 ) -> list[dict]:
-    _ensure_jobs_loaded()
-    with _JOBS_LOCK:
-        jobs = list(_JOBS.values())
-    jobs.sort(key=lambda j: j.get("created_at", ""), reverse=True)
-    if stage_num is not None:
-        jobs = [j for j in jobs if j.get("stage_num") == stage_num]
-    if year is not None and month:
-        jobs = [
-            j
-            for j in jobs
-            if str(j.get("year")) == str(year) and str(j.get("month")) == month
-        ]
-    return [dict(j) for j in jobs[:limit]]
+    return job_store.list_jobs(limit=limit, stage_num=stage_num, year=year, month=month)
 
 
 def list_execution_history(
@@ -863,9 +539,7 @@ def list_execution_history(
     to_month: str,
     limit: int = 500,
 ) -> dict:
-    _ensure_jobs_loaded()
-    with _JOBS_LOCK:
-        all_jobs = list(_JOBS.values())
+    all_jobs = job_store.all_jobs()
     return ops_execution_history.list_execution_history(
         year=year,
         from_month=from_month,
@@ -878,7 +552,7 @@ def list_execution_history(
 def read_history_logs(
     entry_id: str,
     *,
-    year: int = 2026,
+    year: int,
     from_month: str = "Enero",
     to_month: str = "Diciembre",
     max_chars: int = 50000,
@@ -899,17 +573,7 @@ def read_history_logs(
 
 
 def read_job_log(job_id: str, max_chars: int = 12000) -> str:
-    job = get_job(job_id)
-    if not job:
-        return ""
-    log_path = job.get("log_path")
-    if not log_path or not os.path.isfile(log_path):
-        return ""
-    with open(log_path, encoding="utf-8", errors="replace") as f:
-        content = f.read()
-    if len(content) <= max_chars:
-        return content
-    return content[-max_chars:]
+    return job_store.read_log(job_id, max_chars=max_chars)
 
 
 def get_job_primary_output_path(job_id: str) -> str | None:
@@ -933,8 +597,3 @@ def get_job_primary_output_path(job_id: str) -> str | None:
     if stored and os.path.isfile(stored):
         return stored
     return None
-
-
-def get_step0_output_path(job_id: str) -> str | None:
-    """Alias legacy."""
-    return get_job_primary_output_path(job_id)

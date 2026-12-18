@@ -1,6 +1,8 @@
 """Etapa 4 — extracción datos XML al Excel."""
 from __future__ import annotations
 
+import contextlib
+
 import logging
 import os
 from datetime import datetime
@@ -8,13 +10,14 @@ from datetime import datetime
 import pandas as pd
 from openpyxl import load_workbook
 
-import config
+from domain.periods import mes_numero
 import schema_validator
 import utils
 from db import file_repository
 from db.period_projector import project_dataframe
 from interaction.exceptions import SessionCancelled
 from interaction.port import InteractionPort
+from stages.session_log import log_de_etapa
 from stages.context import Stage4Context
 from stages.stage4 import extraction_core as core
 from stages.streamlined import confirm_unless_streamlined
@@ -24,6 +27,10 @@ RAIZ = core.RAIZ
 
 class Stage4Service:
     def run(self, ctx: Stage4Context, ui: InteractionPort) -> dict:
+        with contextlib.ExitStack() as pila:
+            return self._run(ctx, ui, pila)
+
+    def _run(self, ctx: Stage4Context, ui: InteractionPort, pila: contextlib.ExitStack) -> dict:
         ui.header("Extracción de datos XML al Excel", "Rellena columnas *_XML en Solicitud")
 
         try:
@@ -41,7 +48,7 @@ class Stage4Service:
             if not os.path.isdir(ruta_mes):
                 ui.log(f"Carpeta no existe: {ruta_mes}", level="error")
                 return {"ok": False}
-        mes_num = config.MESES_ES.index(mes) + 1 if mes in config.MESES_ES else 0
+        mes_num = mes_numero(mes)
         periodo_id = None
         if mes_num > 0:
             periodo_id = file_repository.get_or_create_periodo(
@@ -55,7 +62,7 @@ class Stage4Service:
         ruta_log_file = os.path.join(
             ruta_logs, datetime.now().strftime("extraccion_%Y%m%d_%H%M%S.log")
         )
-        utils.configurar_logging(ruta_log_file)
+        pila.enter_context(log_de_etapa(ruta_log_file, consola=not ctx.supervised))
 
         excel_name = ctx.excel_file or "Solicitud.xlsx"
         ruta_excel = excel_name if os.path.isabs(excel_name) else os.path.join(ruta_mes, excel_name)
@@ -140,6 +147,7 @@ class Stage4Service:
         ):
             return {"ok": False, "cancelled": True}
 
+        xml_pendientes: list[dict] = []
         try:
             df, stats = core.procesar_filas(
                 df,
@@ -147,22 +155,10 @@ class Stage4Service:
                 periodo_id=periodo_id,
                 sobrescribir_ok=sobrescribir_ok,
                 ui=ui,
+                xml_pendientes=xml_pendientes,
             )
         except SessionCancelled:
             return {"ok": False, "cancelled": True}
-
-        if mes_num > 0:
-            proj = project_dataframe(
-                year=int(año),
-                month_num=mes_num,
-                month_name=mes,
-                df=df,
-            )
-            ui.log(
-                f"DB projector: {proj.get('projected', 0)} fila(s) sincronizadas, "
-                f"{proj.get('failed', 0)} con fallo.",
-                level="info",
-            )
 
         if ctx.supervised and not confirm_unless_streamlined(
             ui,
@@ -177,6 +173,20 @@ class Stage4Service:
 
         ui.log("Guardando Solicitud.xlsx…", level="info")
         saved = core.guardar_excel(df, ruta_excel, hoja, ui)
+        if saved:
+            core.aplicar_xml_pendientes(xml_pendientes)
+            if mes_num > 0:
+                proj = project_dataframe(
+                    year=int(año),
+                    month_num=mes_num,
+                    month_name=mes,
+                    df=df,
+                )
+                ui.log(
+                    f"DB projector: {proj.get('projected', 0)} fila(s) sincronizadas, "
+                    f"{proj.get('failed', 0)} con fallo.",
+                    level="info",
+                )
         result = {"ok": saved, "excel_saved": saved, "log_file": ruta_log_file, **stats}
         ui.emit("session.summary", result)
         if saved:

@@ -1,15 +1,7 @@
 """Tests de adaptadores de interacción."""
 from __future__ import annotations
 
-import os
-import sys
 import unittest
-
-_REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-_LIB = os.path.join(_REPO, "lib")
-for p in (_REPO, _LIB):
-    if p not in sys.path:
-        sys.path.insert(0, p)
 
 from interaction.auto_adapter import AutoAdapter
 from interaction.port import PromptRequest

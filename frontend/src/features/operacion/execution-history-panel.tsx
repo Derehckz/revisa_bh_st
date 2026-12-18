@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import type { ExecutionHistoryEntry } from "@/shared/api/types";
 import { Badge } from "@/shared/ui/badge";
 import { cn } from "@/shared/lib/utils";
+import { statusTone } from "@/shared/lib/status-tone";
 
 type Props = {
   entries: ExecutionHistoryEntry[];
@@ -11,13 +12,6 @@ type Props = {
   isLoading: boolean;
   selectedId: string | null;
   onSelect: (entry: ExecutionHistoryEntry) => void;
-};
-
-const STATUS_TONE: Record<string, "default" | "success" | "danger"> = {
-  running: "default",
-  success: "success",
-  failed: "danger",
-  unknown: "default",
 };
 
 function formatWhen(iso: string | null) {
@@ -82,7 +76,7 @@ export function ExecutionHistoryPanel({
             <ul className="space-y-1">
               {items.map((entry) => {
                 const selected = entry.id === selectedId;
-                const tone = STATUS_TONE[entry.status] ?? "default";
+                const tone = statusTone(entry.status);
                 return (
                   <li key={entry.id}>
                     <button

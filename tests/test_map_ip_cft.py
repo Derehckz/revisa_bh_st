@@ -1,18 +1,8 @@
 """Tests del mapa IP/CFT (paso 8)."""
 from __future__ import annotations
 
-import os
-import sys
-
-import pytest
-
-_REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-_LIB = os.path.join(_REPO, "lib")
-for _p in (_LIB, _REPO):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
-
 import map_ip_cft
+import pytest
 
 
 def test_load_map_utf8(tmp_path):
@@ -25,8 +15,6 @@ def test_load_map_utf8(tmp_path):
 def test_load_map_cp1252(tmp_path):
     p = tmp_path / "map_ip_cft.csv"
     # byte 0x97 is en-dash in cp1252 — previously crashed utf-8 loader
-    raw = "RUT_SIN_DV,Categoria\n12345678,IP\n".encode("ascii") + b"\x97 note\n"
-    # still need a valid IP/CFT row; write proper cp1252 map
     p.write_bytes("RUT_SIN_DV,Categoria\r\n12345678,IP\r\n".encode("cp1252") + b"note\x97\r\n")
     m = map_ip_cft.load_map_ip_cft(str(p))
     assert m.get("12345678") == "IP"

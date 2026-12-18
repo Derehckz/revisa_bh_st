@@ -6,11 +6,12 @@ import re
 from typing import Any
 
 import config
+from domain.periods import normalizar_mes, ruta_mes
 import period_snapshots
 
 
 def _month_dir(year: int | str, month: str) -> str:
-    return os.path.join(config.RAIZ, str(year), str(month).strip().capitalize())
+    return ruta_mes(config.RAIZ, year, normalizar_mes(month) or str(month).strip().capitalize())
 
 
 def _classify_correo(val: Any) -> str:

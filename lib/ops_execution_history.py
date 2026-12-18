@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 import config
+from domain.periods import mes_numero
 
 # Carpeta relativa al mes → paso(s) del pipeline
 _DIR_STAGE_RULES: list[tuple[str, int | tuple[int, ...]]] = [
@@ -29,10 +30,7 @@ _CIERRE_RE = re.compile(r"cierre_([\d\-]+)_(\d{8})_(\d{6})")
 
 
 def _month_index(name: str) -> int:
-    try:
-        return config.MESES_ES.index(name) + 1
-    except ValueError:
-        return 0
+    return mes_numero(name)
 
 
 def _months_in_range(year: int, from_month: str, to_month: str) -> list[str]:

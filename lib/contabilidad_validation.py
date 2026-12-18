@@ -76,21 +76,3 @@ def reset_contabilidad_after_informe(year: int, month: str) -> None:
         pass
 
 
-def contabilidad_snapshot(periodo: Periodo | None) -> dict[str, Any]:
-    if periodo is None:
-        return {
-            "contabilidad_status": None,
-            "contabilidad_validated_at": None,
-            "contabilidad_validated_by": None,
-            "contabilidad_notes": None,
-        }
-    return {
-        "contabilidad_status": getattr(periodo, "contabilidad_status", None),
-        "contabilidad_validated_at": (
-            periodo.contabilidad_validated_at.isoformat()
-            if getattr(periodo, "contabilidad_validated_at", None)
-            else None
-        ),
-        "contabilidad_validated_by": getattr(periodo, "contabilidad_validated_by", None),
-        "contabilidad_notes": getattr(periodo, "contabilidad_notes", None),
-    }

@@ -6,14 +6,14 @@ import os
 from typing import Any
 
 import config
+from domain import institutions
 
 
 def _cat_from_row(row: Any) -> str | None:
     rut_razon = str(row.get("RUT RAZON", "") or row.get("RUT_RAZON", "")).strip()
-    if "65175239" in rut_razon.replace(".", "").replace("-", ""):
-        return "IP"
-    if "65175242" in rut_razon.replace(".", "").replace("-", ""):
-        return "CFT"
+    tipo = institutions.tipo_por_rut_razon(rut_razon)
+    if tipo:
+        return tipo
     nombre = str(row.get("NOMBRE RAZON", "") or row.get("NOMBRE_RAZON", "")).upper()
     if "INSTITUTO PROFESIONAL" in nombre or " INSTITUTO" in nombre:
         return "IP"

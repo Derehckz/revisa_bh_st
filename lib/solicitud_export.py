@@ -6,6 +6,7 @@ import os
 from typing import Any
 
 import config
+from domain.periods import ruta_mes
 import pandas as pd
 from sqlalchemy import select
 
@@ -15,7 +16,7 @@ from db.solicitud_row import SOLICITUD_COLUMNS, apply_live_overrides, serialize_
 
 
 def _month_dir(year: int | str, month: str) -> str:
-    return os.path.join(config.RAIZ, str(year), str(month).strip())
+    return ruta_mes(config.RAIZ, year, month)
 
 
 def _mail_recepcion_label(status: str | None) -> str:

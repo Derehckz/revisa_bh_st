@@ -1,3 +1,4 @@
+import { downloadBlob, errorMessage } from "@/shared/api/client";
 import { useJobArtifacts } from "@/shared/api/queries";
 import type { OperationJob } from "@/shared/api/types";
 import { Button } from "@/shared/ui/button";
@@ -17,16 +18,9 @@ export function StageArtifactsPanel({ baseUrl, apiKey, selectedJob }: Props) {
 
   async function download(path: string) {
     try {
-      const response = await fetch(`${baseUrl}${path}`, { headers: { "x-api-key": apiKey } });
-      if (!response.ok) {
-        push(`No se pudo descargar (${response.status}).`, "error");
-        return;
-      }
-      const blob = await response.blob();
-      const blobUrl = URL.createObjectURL(blob);
-      window.open(blobUrl, "_blank", "noopener,noreferrer");
-    } catch {
-      push("Error al descargar artefacto.", "error");
+      await downloadBlob(baseUrl, apiKey, path, { mode: "open" });
+    } catch (e) {
+      push(`No se pudo descargar: ${errorMessage(e, "error al descargar artefacto")}`, "error");
     }
   }
 

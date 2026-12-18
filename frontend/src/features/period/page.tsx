@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo } from "react";
 import { useAppConfig } from "@/app/app-config";
 import { mapApiErrorMessage } from "@/shared/api/client";
 import { usePeriodInsights, usePeriodSummary, usePeriods } from "@/shared/api/queries";
-import { defaultOperationPeriodKey, periodKey, resolveOperationPeriod } from "@/shared/lib/default-period";
-import { toCurrency } from "@/shared/lib/utils";
+import { useSelectedPeriod } from "@/shared/hooks/use-selected-period";
+import { toCurrency } from "@/shared/lib/display-format";
 import { Card, CardContent, CardHeader, CardTitle } from "@/shared/ui/card";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { ErrorState } from "@/shared/ui/error-state";
@@ -15,20 +15,11 @@ import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxi
 export function PeriodPage() {
   const { baseUrl, apiKey } = useAppConfig();
   const periods = usePeriods(baseUrl, apiKey);
-  const [selectedPeriodKey, setSelectedPeriodKey] = useState("");
-  const selected = resolveOperationPeriod(periods.data ?? [], selectedPeriodKey);
+  const { setSelectedKey: setSelectedPeriodKey, selectedPeriod: selected } = useSelectedPeriod(periods.data);
   const year = selected?.year;
   const month = selected?.month_name;
   const summary = usePeriodSummary(baseUrl, apiKey, year, month);
   const insights = usePeriodInsights(baseUrl, apiKey, year, month);
-
-  useEffect(() => {
-    if (!periods.data?.length) return;
-    const exists = periods.data.some((p) => periodKey(p.year, p.month_name) === selectedPeriodKey);
-    if (!selectedPeriodKey || !exists) {
-      setSelectedPeriodKey(defaultOperationPeriodKey(periods.data) || "");
-    }
-  }, [periods.data, selectedPeriodKey]);
 
   const breakdown = useMemo<Array<{ label: string; value: number }>>(() => {
     if (!summary.data) return [];

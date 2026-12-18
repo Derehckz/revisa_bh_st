@@ -38,7 +38,11 @@ Este documento es la regla de evolución del proyecto: **nada en la web puede ro
    - Sesión WebSocket: etapas migradas, misma lógica in-process.  
    En ambos casos la consola directa (`python etapas/...`) sigue disponible y probada.
 
-7. **Pruebas de regresión CLI**  
+7. **Códigos de salida**  
+   Cada script termina con `sys.exit(main(...))`: `0` = OK, `1` = error, `2` = cancelado por el operador
+   (`lib/stages/exit_codes.py`). `main.py`, los jobs de la API y `herramientas/cerrar_periodo.py` dependen de ese código.
+
+8. **Pruebas de regresión CLI**  
    `tests/test_cli_entrypoints.py` verifica que cada script responde a `--help` sin error.
    Cualquier PR que toque `etapas/` o `lib/stages/` debe pasar esos tests.
 
@@ -67,9 +71,9 @@ Este documento es la regla de evolución del proyecto: **nada en la web puede ro
 
 - `python etapas/1.-envia_correo_mensual_bh.py` sigue siendo el entrypoint oficial.
 - La web usa `lib/stages/stageN/service.py` con `WebAdapter` (misma lógica).
-- Etapas con servicio en `lib/stages/stageN/`: **1–4**, **5**, **7** (misma lógica CLI + web; 5/7 con `per_mail`).
-- Etapas **0, 6, 8–10** usan *bridge* (`utils_bridge` + script legacy); la web supervisa vía WebSocket.
-- En web **no** se envían correos en 5/7 (`send` bloqueado); envío real solo por consola con `--send`.
+- Todas las etapas (**0–10**) tienen servicio en `lib/stages/stageN/` (misma lógica CLI + web; 5/7 con `per_mail`); `etapas/N.py` es solo el wrapper CLI.
+- Cada servicio escribe su log de sesión con `stages.session_log.log_de_etapa`, sin tocar los handlers del proceso.
+- Pasos 5 y 7: sin `send` (web) o sin `--send` (consola no interactiva) solo hay vista previa, sin escribir en la base ni en la bitácora; el envío real exige marcar `send` y confirmar.
 - El modo job (`POST /operations/stages/N/start`) es opcional y no reemplaza el script.
 
 ## Referencia

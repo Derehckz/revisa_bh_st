@@ -1,15 +1,8 @@
 from __future__ import annotations
 
-import os
-import sys
 import unittest
 
-_REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-for _p in (_REPO, os.path.join(_REPO, "lib")):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
-
-from db.state_projection import (  # noqa: E402
+from db.state_projection import (
     classify_mail_recepcion_status,
     classify_recepcion_status,
     classify_xml_status,

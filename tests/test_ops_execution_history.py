@@ -2,18 +2,11 @@
 from __future__ import annotations
 
 import os
-import sys
 import tempfile
 import unittest
 from unittest import mock
 
-_REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-_LIB = os.path.join(_REPO, "lib")
-for p in (_REPO, _LIB):
-    if p not in sys.path:
-        sys.path.insert(0, p)
-
-import ops_execution_history  # noqa: E402
+import ops_execution_history
 
 
 class TestOpsExecutionHistory(unittest.TestCase):

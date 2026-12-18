@@ -1,12 +1,15 @@
 """Etapa 2 — extracción XML/PDF desde Outlook."""
 from __future__ import annotations
 
+import contextlib
+
 import logging
 import os
 
 import utils
 from interaction.exceptions import SessionCancelled
 from interaction.port import InteractionPort
+from stages.session_log import log_de_etapa
 from outlook_utils import conectar_outlook_ns, filtrar_correos_por_fecha
 from stages.context import Stage2Context
 from stages.stage2 import extraction as ext
@@ -18,6 +21,10 @@ FORMATO_FECHA_INPUT = ext.FORMATO_FECHA_INPUT
 
 class Stage2Service:
     def run(self, ctx: Stage2Context, ui: InteractionPort) -> dict:
+        with contextlib.ExitStack() as pila:
+            return self._run(ctx, ui, pila)
+
+    def _run(self, ctx: Stage2Context, ui: InteractionPort, pila: contextlib.ExitStack) -> dict:
         ui.header("Extracción de adjuntos Outlook", "Boletas PDF/XML (prefijo bhe_)")
 
         fecha_inicio, fecha_fin = self._resolve_dates(ctx, ui)
@@ -57,7 +64,10 @@ class Stage2Service:
             ui.log("Cancelado por el usuario.", level="warning")
             return {"ok": False, "cancelled": True}
 
-        log_file = ext.configurar_logging(fecha_inicio)
+        log_file = ext.ruta_log(fecha_inicio)
+        pila.enter_context(log_de_etapa(log_file, consola=not ctx.supervised))
+        logging.info("=== INICIO EXTRACCIÓN ADJUNTOS OUTLOOK ===")
+        logging.info(f"Log: {log_file}")
         ui.log("Conectando a Outlook… Si está cerrado, se abrirá solo.", level="info")
 
         try:

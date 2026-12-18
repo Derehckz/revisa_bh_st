@@ -93,11 +93,16 @@ Response:
 
 ### Period Boletas
 
-- `GET /period/{year}/{month}/boletas?estado=&limit=&offset=`
+- `GET /period/{year}/{month}/boletas?estado=&limit=&offset=&q=&xml=&monto_min=&monto_max=&sort=&dir=`
 - Auth: requerida
 - Validaciones:
   - `limit`: `1..500`
   - `offset`: `0..100000`
+  - Opcionales (filtran y ordenan en la base antes de paginar; sin ellos el listado es el mismo de siempre, por `id` ascendente):
+    - `q`: texto en EMPLID, boleta_key, glosa, observaciones, nombre del docente o Nº de boleta del XML
+    - `xml`: `con` | `sin`
+    - `monto_min`, `monto_max`: `>= 0`
+    - `sort`: `id` | `emplid` | `docente_nombre` | `estado_recepcion` | `monto_bruto`; `dir`: `asc` | `desc`
 
 Response:
 - `period`

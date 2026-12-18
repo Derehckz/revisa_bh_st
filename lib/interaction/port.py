@@ -70,11 +70,19 @@ class InteractionPort(ABC):
             raise SessionCancelled()
         return resp.action == "accept"
 
-    def prompt_text(self, label: str, message: str = "", *, default: str = "") -> str:
+    def confirm_option(self, title: str, message: str, *, default: bool = False) -> bool:
+        """Pregunta sí/no sobre una opción (no una confirmación para continuar): sin
+        usuario vale `default`, aunque el adaptador acepte confirmaciones automáticamente."""
+        return self.confirm_yes_no(title, message, default=default, payload={"purpose": "option"})
+
+    def prompt_text(
+        self, label: str, message: str = "", *, default: str = "", optional: bool = False
+    ) -> str:
         req = PromptRequest(
             kind=InteractionKind.TEXT,
             title=label,
             message=message or label,
+            payload={"optional": True} if optional else {},
             default=default,
         )
         resp = self.ask(req)

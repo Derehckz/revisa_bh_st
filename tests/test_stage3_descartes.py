@@ -1,18 +1,11 @@
 """Tests columna Observacion_Descartes (etapa 3)."""
 from __future__ import annotations
 
-import os
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 import pandas as pd
-
-_REPO = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(_REPO / "lib"))
-
-from interaction.auto_adapter import AutoAdapter
 from stages.stage3 import revision_core as core
 
 
@@ -30,7 +23,9 @@ class _DummyUI:
         return None
 
 
-def _write_xml(path: Path, *, rut_emisor: str, rut_receptor: str, dv: str, monto: str) -> None:
+def _write_xml(
+    path: Path, *, rut_emisor: str, rut_receptor: str, dv: str, monto: str, glosa: str = "Honorarios"
+) -> None:
     path.write_text(
         f"""<?xml version="1.0" encoding="UTF-8"?>
 <root>
@@ -38,7 +33,7 @@ def _write_xml(path: Path, *, rut_emisor: str, rut_receptor: str, dv: str, monto
   <rutReceptor>{rut_receptor}</rutReceptor>
   <dvReceptor>{dv}</dvReceptor>
   <totalHonorarios>{monto}</totalHonorarios>
-  <descripcionLinea>Honorarios</descripcionLinea>
+  <descripcionLinea>{glosa}</descripcionLinea>
 </root>
 """,
         encoding="utf-8",
@@ -75,8 +70,10 @@ class Stage3DescartesTests(unittest.TestCase):
 
             df_out, _stats = core.procesar_filas(df, str(carpeta), _DummyUI())
             descartes = str(df_out.iloc[0]["Observacion_Descartes"])
-            self.assertIn(xml_name, descartes)
-            self.assertIn("monto XML", descartes)
+            # Texto dirigido al docente: número de boleta y ambos montos, sin nombres de archivo.
+            self.assertIn("boleta nº 100", descartes)
+            self.assertIn("$25.000", descartes)
+            self.assertIn("$30.000", descartes)
             self.assertEqual(df_out.iloc[0]["Estado_Recepcion"], "NO RECIBIDO")
 
     def test_filas_mismo_docente_no_mezclan_descartes_en_ok(self) -> None:
@@ -90,6 +87,7 @@ class Stage3DescartesTests(unittest.TestCase):
                 rut_receptor="65175242",
                 dv="6",
                 monto="384000",
+                glosa="Honorarios CFT",
             )
             (carpeta / pdf_ip).write_bytes(b"%PDF")
 
@@ -119,7 +117,9 @@ class Stage3DescartesTests(unittest.TestCase):
             fila_cft = df_out.iloc[1]
 
             self.assertEqual(fila_ip["Estado_Recepcion"], "NO RECIBIDO")
-            self.assertIn("monto XML", str(fila_ip["Observacion_Descartes"]))
+            descartes_ip = str(fila_ip["Observacion_Descartes"])
+            self.assertIn("boleta nº 330", descartes_ip)
+            self.assertIn("$108.000", descartes_ip)
             self.assertEqual(fila_ip["archivo_xml"], "")
 
             self.assertEqual(fila_cft["Estado_Recepcion"], "RECIBIDO")

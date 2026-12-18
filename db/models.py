@@ -68,7 +68,9 @@ class Docente(Base):
     sede: Mapped[str | None] = mapped_column(String(128), nullable=True)
     activo: Mapped[str] = mapped_column(String(8), nullable=False, default="true")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
 
 
 class DirectorPrograma(Base):
@@ -81,7 +83,9 @@ class DirectorPrograma(Base):
     email: Mapped[str] = mapped_column(String(256), nullable=False, unique=True, index=True)
     activo: Mapped[str] = mapped_column(String(8), nullable=False, default="true")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
 
     sedes: Mapped[list["DirectorSede"]] = relationship(
         back_populates="director",
@@ -118,7 +122,9 @@ class Institucion(Base):
     direccion_razon: Mapped[str | None] = mapped_column(String(256), nullable=True)
     glosa_template: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
 
 
 class Boleta(Base):
@@ -131,7 +137,8 @@ class Boleta(Base):
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    periodo_id: Mapped[int | None] = mapped_column(ForeignKey("periodos.id", ondelete="SET NULL"), nullable=True, index=True)
+    # periodo_id queda cubierto por los índices compuestos que empiezan por periodo_id.
+    periodo_id: Mapped[int | None] = mapped_column(ForeignKey("periodos.id", ondelete="SET NULL"), nullable=True)
     docente_id: Mapped[int | None] = mapped_column(ForeignKey("docentes.id", ondelete="SET NULL"), nullable=True, index=True)
     institucion_id: Mapped[int | None] = mapped_column(ForeignKey("instituciones.id", ondelete="SET NULL"), nullable=True, index=True)
     boleta_key: Mapped[str | None] = mapped_column(String(256), nullable=True, index=True)
@@ -153,11 +160,16 @@ class Boleta(Base):
     # Snapshot completo de la fila Solicitud.xlsx (maestro + operación + XML).
     solicitud_row: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
 
 
 class Archivo(Base):
     __tablename__ = "archivos"
+    __table_args__ = (
+        UniqueConstraint("periodo_id", "ruta_relativa", name="uq_archivos_periodo_ruta"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     boleta_id: Mapped[int | None] = mapped_column(ForeignKey("boletas.id", ondelete="SET NULL"), nullable=True, index=True)
@@ -168,6 +180,7 @@ class Archivo(Base):
     hash_sha256: Mapped[str | None] = mapped_column(String(128), nullable=True)
     tamano_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     fecha_origen: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    fecha_modificacion: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
@@ -181,7 +194,8 @@ class EnvioEmail(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     boleta_id: Mapped[int | None] = mapped_column(ForeignKey("boletas.id", ondelete="SET NULL"), nullable=True, index=True)
     docente_id: Mapped[int | None] = mapped_column(ForeignKey("docentes.id", ondelete="SET NULL"), nullable=True, index=True)
-    periodo_id: Mapped[int | None] = mapped_column(ForeignKey("periodos.id", ondelete="SET NULL"), nullable=True, index=True)
+    # periodo_id queda cubierto por los índices compuestos que empiezan por periodo_id.
+    periodo_id: Mapped[int | None] = mapped_column(ForeignKey("periodos.id", ondelete="SET NULL"), nullable=True)
     periodo_label: Mapped[str | None] = mapped_column(String(32), nullable=True)
     tipo_envio: Mapped[str] = mapped_column(String(32), nullable=False)
     to_email: Mapped[str] = mapped_column(String(256), nullable=False)
@@ -210,7 +224,9 @@ class BoletaXmlData(Base):
     descripcion_linea: Mapped[str | None] = mapped_column(Text, nullable=True)
     observaciones_xml: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
 
 
 class PipelineRun(Base):

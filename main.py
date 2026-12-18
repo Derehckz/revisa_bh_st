@@ -15,16 +15,20 @@ for _p in (_LIB, _REPO_ROOT):
 import subprocess
 import argparse
 import getpass
-from datetime import datetime
-import config
+from datetime import UTC, datetime
 import utils
 import idempotency_store
 from period_lock import PeriodLock, PeriodLockError, break_stale
 from db import pipeline_repository
 from pipeline_stages import MAX_STEP, MIN_STEP, SCRIPTS
 import stage_commands
+from stages.exit_codes import EXIT_CANCELLED
 
 console = utils.console
+
+
+class StageCancelled(Exception):
+    """El operador canceló el paso (código de salida 2)."""
 
 
 def get_stage(step_num):
@@ -81,6 +85,10 @@ def run_script(stage, year=None, month=None, run_db_id=None, non_interactive=Fal
     if month:
         env["BH_MONTH"] = str(month)
     result = subprocess.run(cmd, cwd=_REPO_ROOT, env=env)
+    if result.returncode == EXIT_CANCELLED:
+        if stage_db_id is not None:
+            pipeline_repository.finish_stage_run(stage_db_id, status="CANCELLED", message="Cancelado por el operador")
+        raise StageCancelled(f"Paso {step_num} cancelado por el operador")
     if result.returncode != 0:
         if stage_db_id is not None:
             pipeline_repository.finish_stage_run(
@@ -194,13 +202,13 @@ Ejemplos:
     utils.print_table("Plan de ejecución", plan_rows)
 
     next_steps = [s for s in SCRIPTS if start <= s["num"] <= end]
-    started_at = datetime.utcnow().isoformat() + "Z"
+    started_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")
     stages_summary: list[dict] = []
     final_status = "OK"
 
     try:
         for i, stage in enumerate(next_steps):
-            stage_started = datetime.utcnow().isoformat() + "Z"
+            stage_started = datetime.now(UTC).isoformat().replace("+00:00", "Z")
             stage_record = {
                 "num": stage["num"],
                 "file": stage["file"],
@@ -218,7 +226,7 @@ Ejemplos:
                 )
                 stage_record.update(
                     status="OK",
-                    finished_at=datetime.utcnow().isoformat() + "Z",
+                    finished_at=datetime.now(UTC).isoformat().replace("+00:00", "Z"),
                 )
                 stages_summary.append(stage_record)
 
@@ -234,11 +242,19 @@ Ejemplos:
                             pipeline_repository.finish_pipeline_run(run_db_id, status="STOPPED")
                         final_status = "STOPPED"
                         break
+            except StageCancelled as e:
+                stage_record.update(status="CANCELLED", finished_at=datetime.now(UTC).isoformat().replace("+00:00", "Z"))
+                stages_summary.append(stage_record)
+                utils.print_warning(str(e))
+                if run_db_id is not None:
+                    pipeline_repository.finish_pipeline_run(run_db_id, status="STOPPED")
+                final_status = "STOPPED"
+                break
             except Exception as e:
                 stage_record.update(
                     status="ERROR",
                     error=str(e),
-                    finished_at=datetime.utcnow().isoformat() + "Z",
+                    finished_at=datetime.now(UTC).isoformat().replace("+00:00", "Z"),
                 )
                 stages_summary.append(stage_record)
                 if run_db_id is not None:
@@ -265,7 +281,7 @@ def _persist_summary(period_label, started_at, status, stages_summary, args):
         {
             "period": period_label,
             "started_at": started_at,
-            "finished_at": datetime.utcnow().isoformat() + "Z",
+            "finished_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
             "status": status,
             "year": args.year,
             "month": args.month,

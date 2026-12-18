@@ -1,7 +1,6 @@
 """Verificación post-guardado etapa 2."""
 from __future__ import annotations
 
-import os
 from types import SimpleNamespace
 
 from stages.stage2 import extraction as ext

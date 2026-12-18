@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """Entrypoint CLI etapa 2 — delega en stages.stage2."""
-import _sys_path  # noqa: E402
+import _sys_path  # noqa: F401
 import argparse
+import sys
 
 import utils
 from interaction.auto_adapter import AutoAdapter
 from interaction.cli_adapter import CLIAdapter
 from stages.context import Stage2Context
+from stages.exit_codes import EXIT_ERROR, exit_code
 from stages.stage2.service import Stage2Service
 
 
-def main() -> None:
+def main() -> int:
     parser = argparse.ArgumentParser(
         description="Extraer adjuntos (XML y PDF) de correos de Outlook"
     )
@@ -28,10 +30,11 @@ def main() -> None:
     ctx = Stage2Context.from_args(args)
     ui = AutoAdapter(auto_accept_confirm=True) if utils.is_non_interactive() else CLIAdapter()
     try:
-        Stage2Service().run(ctx, ui)
+        return exit_code(Stage2Service().run(ctx, ui))
     except ValueError as e:
         utils.print_error(str(e))
+        return EXIT_ERROR
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

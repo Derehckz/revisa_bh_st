@@ -478,6 +478,11 @@ export type ExcelAvanceRow = {
   recordatorios: string;
   observaciones?: string;
   observacion_descartes?: string;
+  /** glosa_provisionado | asignada_otra_solicitud | monto_distinto | razon_social_distinta | rut_emisor_distinto | otro */
+  discard_code?: string | null;
+  /** PAGADO_AVISADO | PAGADO_SIN_AVISO | PAGADO_AVISO_ERROR (vacío si no está pagada). */
+  estado_pago?: string | null;
+  observaciones_pago?: string | null;
   archivo_xml: string;
   archivo_xml_usado?: string;
   observaciones_xml: string;
@@ -703,36 +708,6 @@ export type PeriodOverviewResponse = {
   recommendation?: PeriodRecommendation;
 };
 
-export type InboxGapItem = {
-  rut: string;
-  folio: string;
-  name: string;
-  email: string;
-  monto_solicitud?: number | string | null;
-  received_time: string;
-  subject: string;
-  sender: string;
-  attachments: string[];
-  missing_pdf: boolean;
-  missing_xml: boolean;
-  suggested_action: string;
-};
-
-export type InboxGapsResponse = {
-  ok: boolean;
-  error?: string;
-  message?: string;
-  year: number;
-  month: string;
-  fecha_inicio: string;
-  fecha_fin: string;
-  carpeta?: string;
-  no_recibidos: number;
-  emails_scanned: number;
-  gaps: InboxGapItem[];
-  gap_count: number;
-};
-
 export type FinalReportRow = {
   rut: string;
   nombre_docente: string;
@@ -860,18 +835,6 @@ export type AuditEvent = {
   entity: string | null;
   entity_id: string | null;
   detail: Record<string, unknown>;
-};
-
-export type MaestroValidationResponse = {
-  ok: boolean;
-  path?: string;
-  filename?: string;
-  row_count: number;
-  missing_columns: string[];
-  errors: string[];
-  warnings: string[];
-  empty_emplid?: number;
-  zero_monto?: number;
 };
 
 export type DbBackupItem = {

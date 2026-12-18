@@ -9,6 +9,7 @@ import type {
 } from "@/shared/api/types";
 import { useStage7ImportPagos, useStage7PreviewPagos } from "@/shared/api/queries";
 import { mapApiErrorMessage, type ApiError } from "@/shared/api/client";
+import { formatPesos } from "@/shared/lib/display-format";
 import { Button } from "@/shared/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/shared/ui/card";
 import { Input } from "@/shared/ui/input";
@@ -34,8 +35,7 @@ function importPayload(res: PagosImportResult & { pagos_import?: PagosImportResu
 }
 
 function money(n?: number | null) {
-  if (n == null || Number.isNaN(n)) return "—";
-  return `$${Math.round(n).toLocaleString("es-CL")}`;
+  return formatPesos(n, { vacio: "—" });
 }
 
 function CruzadoReport({ cruzado }: { cruzado: PagosCruzadoResult }) {

@@ -72,15 +72,6 @@ def check_prerequisites(stage_num: int, year: str | int | None = None, month: st
         return
 
 
-def describe_prerequisites(stage_num: int, year: str | int | None, month: str | None) -> dict[str, Any]:
-    """Estado de prerequisitos para la UI (sin lanzar)."""
-    try:
-        check_prerequisites(stage_num, year, month)
-        return {"ok": True, "message": ""}
-    except (ValueError, OSError) as e:
-        return {"ok": False, "message": str(e)}
-
-
 def _param_field(
     name: str,
     *,
@@ -382,7 +373,7 @@ def validate_interactive_params(stage_num: int, params: dict[str, Any]) -> None:
 
         # Genera map_ip_cft.csv si apunta al default y falta; rechaza Contabilidad_pagos.csv
         abs_path = map_ip_cft.ensure_map_for_period(year, month, map_csv)
-        # Normaliza a ruta relativa al repo para el bridged argv
+        # Relativa a BH_RAIZ: Stage8Context.from_api_params la vuelve a resolver
         try:
             rel = os.path.relpath(abs_path, config.RAIZ).replace("\\", "/")
             params["map_csv"] = rel
@@ -411,6 +402,42 @@ def _apply_schema_flags(stage_num: int, params: dict[str, Any], extra: list[str]
                 extra.extend([cli, str(val)])
 
 
+def _solo_nombre(nombre: Any, campo: str) -> str:
+    base = os.path.basename(str(nombre or "").replace("\\", "/").strip())
+    if not base or base in (".", ".."):
+        raise ValueError(f"{campo} inválido")
+    return base
+
+
+def rutas_paso0(
+    year: int | str,
+    month: str,
+    *,
+    maestro_file: Any = None,
+    bd_file: Any = None,
+    output_file: Any = None,
+) -> dict[str, str | None]:
+    """Rutas del paso 0 confinadas: maestro y salida en la carpeta del mes, BD en la raíz."""
+    from db.period_label import normalizar_mes
+
+    mes = normalizar_mes(month)
+    if mes is None or not str(year).strip().isdigit():
+        raise ValueError("year y month deben ser un período válido para el paso 0")
+    month_dir = os.path.join(config.RAIZ, str(year).strip(), mes)
+    salida = None
+    if output_file:
+        nombre = _solo_nombre(output_file, "output_file")
+        if not nombre.lower().endswith(".xlsx"):
+            nombre = "Solicitud.xlsx"
+        salida = os.path.join(month_dir, nombre)
+    return {
+        "month_dir": month_dir,
+        "maestro": os.path.join(month_dir, _solo_nombre(maestro_file, "maestro_file")) if maestro_file else None,
+        "bd": os.path.join(config.RAIZ, _solo_nombre(bd_file, "bd_file")) if bd_file else None,
+        "salida": salida,
+    }
+
+
 def build_stage_extra_args(stage_num: int, params: dict[str, Any], *, repo_root: str) -> list[str]:
     """Flags adicionales por etapa (parámetros del body API)."""
     validate_stage_params(stage_num, params)
@@ -425,17 +452,22 @@ def build_stage_extra_args(stage_num: int, params: dict[str, Any], *, repo_root:
         month = params.get("month")
         if year is None or not month:
             raise ValueError("year y month son obligatorios para el paso 0")
-        month_dir = os.path.join(config.RAIZ, str(year), month)
-        maestro_path = os.path.join(month_dir, maestro_file)
-        bd_path = os.path.join(config.RAIZ, bd_file) if not os.path.isabs(bd_file) else bd_file
-        if not os.path.isfile(maestro_path):
-            raise FileNotFoundError(f"No existe archivo maestro: {maestro_path}")
-        if not os.path.isfile(bd_path):
-            raise FileNotFoundError(f"No existe BD docentes: {bd_path}")
-        extra.extend(["--archivo-maestro", maestro_file, "--ruta-bd", bd_path])
-        output_file = params.get("output_file")
-        if output_file:
-            extra.extend(["--ruta-salida", os.path.join(month_dir, output_file)])
+        rutas = rutas_paso0(
+            year,
+            month,
+            maestro_file=maestro_file,
+            bd_file=bd_file,
+            output_file=params.get("output_file"),
+        )
+        if not os.path.isfile(rutas["maestro"]):
+            raise FileNotFoundError(f"No existe archivo maestro: {rutas['maestro']}")
+        if not os.path.isfile(rutas["bd"]):
+            raise FileNotFoundError(f"No existe BD docentes: {rutas['bd']}")
+        extra.extend(
+            ["--archivo-maestro", os.path.basename(rutas["maestro"]), "--ruta-bd", rutas["bd"]]
+        )
+        if rutas["salida"]:
+            extra.extend(["--ruta-salida", rutas["salida"]])
         csv_nuevos = params.get("csv_nuevos_docentes")
         if csv_nuevos:
             extra.extend(["--csv-nuevos-docentes", str(csv_nuevos)])

@@ -1,28 +1,10 @@
 """Paso 6: el informe final no debe incluir errores ni no recibidos."""
 from __future__ import annotations
 
-import os
-import sys
 import unittest
 
 import pandas as pd
-
-_REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-_LIB = os.path.join(_REPO, "lib")
-_ETAPAS = os.path.join(_REPO, "etapas")
-for _p in (_LIB, _ETAPAS, _REPO):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
-
-import importlib.util
-
-_SPEC = importlib.util.spec_from_file_location(
-    "informe_final_boletas",
-    os.path.join(_ETAPAS, "6.-Informe_final_boletas.py"),
-)
-informe = importlib.util.module_from_spec(_SPEC)
-assert _SPEC.loader is not None
-_SPEC.loader.exec_module(informe)
+from stages.stage6 import core as informe
 
 
 def _fila(**kwargs):

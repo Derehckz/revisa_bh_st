@@ -1,22 +1,11 @@
 """Tests de snapshots informe/pagos en PostgreSQL (con mocks de SessionLocal)."""
 from __future__ import annotations
 
-import os
-import sys
-from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
-import pytest
-
-_REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-_LIB = os.path.join(_REPO, "lib")
-for _p in (_LIB, _REPO):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
-
-import period_snapshots
-import pagos_report
 import final_report as fr
+import pagos_report
+import period_snapshots
 
 
 def test_pagos_rows_from_dataframe():

@@ -389,31 +389,3 @@ def patch_bd_docentes_row(fields: dict[str, Any], *, path: str | None = None) ->
     return True
 
 
-def patch_solicitud_contact(
-    path: str,
-    emplid: str,
-    *,
-    email: str | None = None,
-    sede: str | None = None,
-    email_dp: str | None = None,
-) -> bool:
-    if not path or not os.path.isfile(path):
-        return False
-    df = pd.read_excel(path, engine="openpyxl")
-    if "EMPLID" not in df.columns:
-        return False
-    mask = df["EMPLID"].astype(str).str.strip() == emplid.strip()
-    if not bool(mask.any()):
-        return False
-    if email is not None and "Email_Docente" in df.columns:
-        df.loc[mask, "Email_Docente"] = email
-    if sede is not None and "SEDE" in df.columns:
-        df.loc[mask, "SEDE"] = canonical_sede(sede)
-    if email_dp is not None and "Email_DP" in df.columns:
-        df.loc[mask, "Email_DP"] = canonical_email(email_dp)
-
-    def _write(tmp: str) -> None:
-        df.to_excel(tmp, index=False, engine="openpyxl")
-
-    utils.atomic_excel_write(path, _write)
-    return True

@@ -6,10 +6,10 @@
 # compilar desde fuente y exige Visual Studio. Usar pandas 3.x (rueda cp314).
 
 pandas==3.0.2
+numpy==2.5.5
 openpyxl==3.1.5
 rich==13.9.4
 colorama==0.4.6
-tqdm==4.67.0
 
 # Windows: Outlook COM. En macOS el correo usa automatización de Outlook y este paquete no se instala.
 pywin32==311; sys_platform == "win32"
@@ -19,17 +19,19 @@ sqlalchemy==2.0.49
 psycopg[binary]==3.3.3
 alembic==1.18.4
 fastapi==0.115.12
+starlette==0.46.2
+pydantic==2.14.4
 uvicorn==0.34.0
 # Sesiones en vivo de Operación (sin esto uvicorn rechaza el WebSocket).
 websockets==15.0.1
 python-multipart==0.0.20
+# Pegado de la tabla HTML de Contabilidad en Pagos (pandas.read_html).
+lxml==6.2.1
 
-# Opcionales para script 9 (revisión carpetas IP/CFT con OCR):
+# Opcionales para el paso 10 (revisión de carpetas IP/CFT con OCR, --ocr):
 # PyMuPDF>=1.21.0
 # pdf2image>=1.16.0
 # pytesseract>=0.3.10
 # Pillow>=9.0.0
 
-# Desarrollo y tests (opcional)
-pytest==8.3.3
-httpx==0.28.1
+# Desarrollo y tests: ver requirements-dev.txt

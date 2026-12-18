@@ -2,27 +2,10 @@
 from __future__ import annotations
 
 import os
-import sys
 from unittest.mock import patch
 
 import pandas as pd
-
-_REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-_LIB = os.path.join(_REPO, "lib")
-_ETAPAS = os.path.join(_REPO, "etapas")
-for _p in (_ETAPAS, _LIB, _REPO):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
-
-import importlib.util
-
-_spec = importlib.util.spec_from_file_location(
-    "generar_solicitud",
-    os.path.join(_ETAPAS, "0.-generar_solicitud.py"),
-)
-assert _spec and _spec.loader
-generar_solicitud = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(generar_solicitud)
+from stages.stage0 import core as generar_solicitud
 
 
 def _write_solicitud(path, rows):
@@ -44,7 +27,7 @@ def _write_solicitud(path, rows):
 
 
 def test_arrastre_deja_maestro_intacto_y_crea_fila_provisionado(tmp_path, monkeypatch):
-    monkeypatch.setattr(generar_solicitud.config, "RAIZ", str(tmp_path))
+    monkeypatch.setattr("config.RAIZ", str(tmp_path))
 
     _write_solicitud(
         tmp_path / "2026" / "Mayo" / "Solicitud.xlsx",
@@ -118,7 +101,7 @@ def test_arrastre_deja_maestro_intacto_y_crea_fila_provisionado(tmp_path, monkey
 
 def test_arrastre_no_trae_provision_ya_recibida_en_mes_posterior(tmp_path, monkeypatch):
     """Caso Cornejo: Mayo NO RECIBIDO pagado en Junio como PROVISIONADO RECIBIDO."""
-    monkeypatch.setattr(generar_solicitud.config, "RAIZ", str(tmp_path))
+    monkeypatch.setattr("config.RAIZ", str(tmp_path))
     _write_solicitud(
         tmp_path / "2026" / "Mayo" / "Solicitud.xlsx",
         [
@@ -183,7 +166,7 @@ def test_arrastre_no_trae_provision_ya_recibida_en_mes_posterior(tmp_path, monke
 
 
 def test_arrastre_crea_fila_si_no_esta_en_mes_actual(tmp_path, monkeypatch):
-    monkeypatch.setattr(generar_solicitud.config, "RAIZ", str(tmp_path))
+    monkeypatch.setattr("config.RAIZ", str(tmp_path))
     _write_solicitud(
         tmp_path / "2026" / "Junio" / "Solicitud.xlsx",
         [
@@ -240,7 +223,7 @@ def test_arrastre_no_duplica_provisionado_pendiente(tmp_path, monkeypatch):
     Estroz: Mayo/Junio solo tienen la misma deuda 30k ya marcada PROVISIONADO.
     Julio debe arrastrar 30k, no 60k.
     """
-    monkeypatch.setattr(generar_solicitud.config, "RAIZ", str(tmp_path))
+    monkeypatch.setattr("config.RAIZ", str(tmp_path))
     for mes, glosa in (
         ("Mayo", "IP-MAYO PROVISIONADO"),
         ("Junio", "IP-JUNIO PROVISIONADO"),
@@ -294,7 +277,7 @@ def test_arrastre_no_duplica_provisionado_pendiente(tmp_path, monkeypatch):
 
 def test_arrastre_suma_mes_nuevo_sin_duplicar_provision_previa(tmp_path, monkeypatch):
     """Bustos CFT: Mayo 60 NR + Junio 30 NR + Junio 60 PROVISIONADO NR → arrastre 90, no 150."""
-    monkeypatch.setattr(generar_solicitud.config, "RAIZ", str(tmp_path))
+    monkeypatch.setattr("config.RAIZ", str(tmp_path))
     _write_solicitud(
         tmp_path / "2026" / "Mayo" / "Solicitud.xlsx",
         [
@@ -373,7 +356,7 @@ def test_arrastre_suma_mes_nuevo_sin_duplicar_provision_previa(tmp_path, monkeyp
 
 
 def test_arrastre_no_cruza_periodo_cerrado(tmp_path, monkeypatch):
-    monkeypatch.setattr(generar_solicitud.config, "RAIZ", str(tmp_path))
+    monkeypatch.setattr("config.RAIZ", str(tmp_path))
     _write_solicitud(
         tmp_path / "2026" / "Abril" / "Solicitud.xlsx",
         [
@@ -422,7 +405,7 @@ def test_arrastre_no_cruza_periodo_cerrado(tmp_path, monkeypatch):
 
 def test_arrastre_incluye_mes_anterior_aunque_este_cerrado(tmp_path, monkeypatch):
     """Cerrar julio no puede varar el NO RECIBIDO: agosto debe arrastrarlo."""
-    monkeypatch.setattr(generar_solicitud.config, "RAIZ", str(tmp_path))
+    monkeypatch.setattr("config.RAIZ", str(tmp_path))
     _write_solicitud(
         tmp_path / "2026" / "Julio" / "Solicitud.xlsx",
         [

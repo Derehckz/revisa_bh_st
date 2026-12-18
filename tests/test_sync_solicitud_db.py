@@ -1,26 +1,9 @@
 """Sync Solicitud.xlsx → PostgreSQL al generar paso 0."""
 from __future__ import annotations
 
-import os
-import sys
 from unittest.mock import patch
 
-_REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-_LIB = os.path.join(_REPO, "lib")
-_ETAPAS = os.path.join(_REPO, "etapas")
-for _p in (_ETAPAS, _LIB, _REPO):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
-
-import importlib.util
-
-_spec = importlib.util.spec_from_file_location(
-    "generar_solicitud",
-    os.path.join(_ETAPAS, "0.-generar_solicitud.py"),
-)
-assert _spec and _spec.loader
-generar_solicitud = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(generar_solicitud)
+from stages.stage0 import core as generar_solicitud
 
 
 def test_sync_solicitud_a_db_ok():

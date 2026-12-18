@@ -1,17 +1,7 @@
 """Validación de sesiones interactivas (web supervisada)."""
 from __future__ import annotations
 
-import os
-import sys
-
 import pytest
-
-_REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-_LIB = os.path.join(_REPO, "lib")
-for _p in (_LIB, _REPO):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
-
 import stage_commands
 
 

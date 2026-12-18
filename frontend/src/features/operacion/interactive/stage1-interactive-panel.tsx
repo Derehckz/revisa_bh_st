@@ -16,21 +16,8 @@ import {
   type PeriodExcelFieldValues,
 } from "./interactive-period-excel-fields";
 import { OutlookHealthBanner, outlookBlocksStart } from "./outlook-health-banner";
+import { MESES } from "@/shared/lib/months";
 
-const MESES = [
-  "Enero",
-  "Febrero",
-  "Marzo",
-  "Abril",
-  "Mayo",
-  "Junio",
-  "Julio",
-  "Agosto",
-  "Septiembre",
-  "Octubre",
-  "Noviembre",
-  "Diciembre",
-];
 
 function collapseSpaces(value: string): string {
   return value.trim().replace(/\s+/g, " ");

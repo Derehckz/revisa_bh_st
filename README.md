@@ -106,7 +106,7 @@ Sin este sistema el trabajo se hace a mano abriendo Excel y Outlook. Con él, el
 | Excel | `lib/bh_excel_workbook.py`, `schema_validator.py` | Escritura atómica / esquema canónico |
 | Outlook | `lib/outlook_utils.py`, `bh_outlook_mail.py` | COM; auto-lanzar si está cerrado |
 | Correos | `email_outbox`, plantillas, idempotencia | Outbox SQLite + flags en Excel |
-| API | `api/app.py`, `api/operations.py`, `api/interactive/` | Lectura + operación |
+| API | `api/app.py` (arranque, middleware, errores), `api/routers/` (rutas), `api/services.py` y `api/operations.py` (lógica), `api/job_store.py`, `api/maintenance.py`, `api/outbox_ops.py`, `api/interactive/` | Lectura + operación |
 | DB | `db/`, `alembic/` | Modelos, repos, migraciones |
 | UI | `frontend/src/features/*` | React + Vite + TanStack Query |
 
@@ -296,7 +296,7 @@ Prefijo: `/operations/interactive`
 ## Requisitos e instalación
 
 - **Windows** (Outlook COM para pasos de correo / extracción).
-- **Python 3.10+**
+- **Python 3.12+** (CI usa 3.12)
 - **PostgreSQL** (local o remoto)
 - **Node.js 18+** (solo frontend)
 - Outlook de escritorio instalado (no basta la web de Outlook para COM)
@@ -304,6 +304,8 @@ Prefijo: `/operations/interactive`
 ```bash
 # Backend
 python -m pip install -r requirements.txt
+# Desarrollo y tests (pytest, httpx, ruff)
+python -m pip install -r requirements-dev.txt
 
 # Frontend (una vez)
 cd frontend
@@ -464,9 +466,7 @@ En `herramientas/`:
 | `outbox_worker.py` | Worker / mantenimiento de outbox |
 | `runs_report.py` | Reporte de runs |
 | `cerrar_periodo.py` | Cierre de período |
-| `copiar_plantilla_pagos.py` | Plantilla hoja Pagos |
 | `generar_map_ip_cft.py` | Mapa IP/CFT |
-| `diagnosticar_correo_docente.py` | Diagnóstico de correo de un docente |
 
 Ejemplo:
 
@@ -500,7 +500,7 @@ export PYTHONPATH="$(pwd):$(pwd)/lib"
 python -m pytest -q \
   tests/api/test_api_endpoints.py \
   tests/test_cli_entrypoints.py \
-  tests/test_bridged_stages.py \
+  tests/test_stages_migradas.py \
   tests/test_interaction_adapter.py \
   tests/test_stage_commands.py \
   tests/test_stage5_stage7_service.py \
@@ -559,13 +559,14 @@ python db/check_runs.py
 ├── frontend/               # React (src/); node_modules/ no va al repo
 ├── tests/
 ├── docs/                   # Documentación + ejemplos (PDF)
-├── BD-DOCENTES.xlsx        # Maestro operativo (raíz)
-├── PROVISIONADOS ACUMULADOS.xlsx
+├── BD-DOCENTES.xlsx        # Maestro operativo (raíz; datos personales, fuera de git)
+├── PROVISIONADOS ACUMULADOS.xlsx  # (datos personales, fuera de git)
 ├── requirements.txt
+├── requirements-dev.txt    # pytest, httpx, ruff
 └── .env.example
 ```
 
-**No versionar:** carpetas `2024/`…`2026/` (meses), `.state/`, `.backups/`, `.env`, `node_modules/`, backups `*_backup_*.zip`, logs.
+**No versionar:** carpetas `2024/`…`2026/` (meses), `BD-DOCENTES.xlsx`, `PROVISIONADOS ACUMULADOS.xlsx`, `.state/`, `.backups/`, `.env`, `node_modules/`, backups `*_backup_*.zip`, logs.
 
 ---
 

@@ -1,5 +1,4 @@
 import pandas as pd
-
 import schema_validator
 
 

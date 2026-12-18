@@ -2,12 +2,9 @@
 
 ## Alcance del cambio
 - `lib/stages/stage10/service.py` (`Stage10Service.run(ctx, ui)`)
-- `Stage10Context` en `lib/stages/context.py` (subclase de `BridgedContext`, `stage_num=10` fijo)
-- `api/interactive/runner.py`: etapa 10 ya no pasa por `_BRIDGED_STAGES`; usa
-  `Stage10Context.from_api_params` + `Stage10Service().run(...)`
-- Lógica de negocio y el parche de `progress_hook` sobre `ejecutar_trabajos`
-  siguen intactos dentro de `stages.bridged_runner.run_bridged_stage`
-  (caso especial ya existente para `stage_num == 10`)
+- Lógica en `lib/stages/stage10/core.py`; `Stage10Context` (`from_args` / `from_api_params`)
+- El servicio pasa un `progress_hook` a `ejecutar_trabajos` que emite `progress` y `folder.progress`
+- `etapas/10.-revisa_carpetas_ip_cft.py` es un wrapper CLI sobre el servicio
 
 ## CLI
 - [ ] `python "etapas/10.-revisa_carpetas_ip_cft.py" --help` sigue OK
@@ -25,16 +22,15 @@
 - [ ] N/A (etapa no toca Excel directamente)
 
 ## Regresión
-- [ ] `pytest tests/test_stage_services_bridged.py -q`
+- [ ] `pytest tests/test_stages_migradas.py tests/test_session_log.py -q`
 - [ ] `pytest tests/test_stage10_progress.py -q`
-- [ ] `pytest tests/test_bridged_stages.py -q`
 
 ## Casos borde
 - [ ] `--force` reprocesa carpetas ya marcadas, igual que antes
 - [ ] `--ocr` sigue deshabilitado/activado según flag, sin cambios
 
 ## Automatizado
-- [ ] `pytest tests/test_stage_services_bridged.py tests/test_stage10_progress.py -q`
+- [ ] `pytest tests/test_stages_migradas.py tests/test_stage10_progress.py -q`
 
 ## Veredicto
 PASS — implementar tras tests verdes

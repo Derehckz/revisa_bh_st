@@ -10,6 +10,7 @@ import email_templates as templates
 import mail_ledger
 import utils
 from db import email_repository
+from domain.cells import texto_celda as _celda_texto
 from interaction.exceptions import SessionCancelled
 from interaction.port import InteractionPort, PromptRequest
 from interaction.types import InteractionKind, SupervisionMode
@@ -102,21 +103,6 @@ def asegurar_columnas_texto(df: pd.DataFrame, *columnas: str) -> pd.DataFrame:
             valores.append("" if text.lower() in {"nan", "none", "nat"} else text)
         df[col] = valores
     return df
-
-
-def _celda_texto(valor: object) -> str:
-    """Excel vacío llega como NaN; eso no es un texto de descarte."""
-    if valor is None:
-        return ""
-    try:
-        if pd.isna(valor):
-            return ""
-    except (TypeError, ValueError):
-        pass
-    text = str(valor).strip()
-    if text.lower() in {"nan", "none", "nat"}:
-        return ""
-    return text
 
 
 def format_entero(valor) -> str:
@@ -215,6 +201,22 @@ def build_item_key(
     if boleta.upper() in {"N/A", "NAN", "NONE"} and (emplid or rut_razon):
         boleta = f"row:{emplid}|{rut_razon}"
     return f"{año}|{mes}|{boleta}|{correo}|{kind}".lower()
+
+
+def item_key_desde_fila(fila, año: str, mes: str) -> str | None:
+    """Clave del correo de recepción que corresponde hoy a la fila (None si no aplica)."""
+    kind = clasificar_fila_recepcion(fila)
+    if kind is None:
+        return None
+    return build_item_key(
+        año,
+        mes,
+        format_entero(fila.get("numeroBoleta_XML", "N/A")),
+        str(fila.get("Email_Docente", "")).strip(),
+        kind=kind,
+        emplid=str(fila.get("EMPLID", "") or "").strip(),
+        rut_razon=str(fila.get("RUT RAZON", "") or "").strip(),
+    )
 
 
 def comparacion_desde_fila(fila) -> list[dict[str, str]]:
@@ -332,7 +334,6 @@ def problema_desde_fila(fila) -> tuple[str, str]:
 
 def build_recepcion_preview(df) -> dict[str, Any]:
     """Candidatos para la UI (filtros confirmación / error / reenvío)."""
-    import pandas as pd
 
     candidates: list[dict[str, Any]] = []
     counts = {
@@ -497,15 +498,7 @@ def procesar_correos(
             stats["failed"] += 1
             continue
 
-        item_key = build_item_key(
-            año,
-            mes,
-            numero_boleta,
-            correo,
-            kind=kind,
-            emplid=emplid,
-            rut_razon=rut_razon,
-        )
+        item_key = item_key_desde_fila(fila, año, mes)
         if not modo_prueba and not force_resend and mail_ledger.was_sent(STAGE_ID, item_key):
             df.at[idx, "Correo_Recepcion_Enviado"] = "⏭ Omitido por idempotencia"
             stats["omitted"] += 1
@@ -640,7 +633,9 @@ def procesar_correos(
                 cc_email=EMAIL_COPIA or None,
                 subject=asunto,
                 estado="ENVIADO",
-                periodo_label=f"{mes}-{año}",
+                year=año,
+                month=mes,
+                fila=fila.to_dict(),
             )
             ui.log(
                 f"Correo enviado a {correo} (boleta {numero_boleta}) [{kind}]",
@@ -680,7 +675,9 @@ def procesar_correos(
                 subject=asunto,
                 estado="ERROR",
                 error_detalle=str(e),
-                periodo_label=f"{mes}-{año}",
+                year=año,
+                month=mes,
+                fila=fila.to_dict(),
             )
             ui.log(f"Error enviando a {correo}: {e}", level="error")
             stats["failed"] += 1

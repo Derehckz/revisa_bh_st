@@ -23,7 +23,8 @@ def parse_fecha_cl(value: str) -> datetime:
     return datetime.strptime(value.strip(), FORMATO_FECHA_INPUT).replace(tzinfo=ZONA_HORARIA)
 
 
-def configurar_logging(fecha_referencia: datetime) -> str:
+def ruta_log(fecha_referencia: datetime) -> str:
+    """Ruta del log de extracción del mes de ``fecha_referencia`` (crea la carpeta)."""
     anio = str(fecha_referencia.year)
     mes_nombre = MESES_ES[fecha_referencia.month - 1]
     carpeta_mes = os.path.join(CARPETA_BASE, anio, mes_nombre)
@@ -31,11 +32,7 @@ def configurar_logging(fecha_referencia: datetime) -> str:
     carpeta_logs = os.path.join(carpeta_mes, "logs_extraccion")
     os.makedirs(carpeta_logs, exist_ok=True)
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    log_file = os.path.join(carpeta_logs, f"log_{timestamp}.txt")
-    utils.configurar_logging(log_file)
-    logging.info("=== INICIO EXTRACCIÓN ADJUNTOS OUTLOOK ===")
-    logging.info(f"Log: {log_file}")
-    return log_file
+    return os.path.join(carpeta_logs, f"log_{timestamp}.txt")
 
 
 def decidir_politica_duplicados(

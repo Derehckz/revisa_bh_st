@@ -6,6 +6,7 @@ import re
 from typing import Any
 
 import config
+from domain.periods import ruta_mes
 from db.file_repository import get_or_create_periodo
 from db.period_sync import MESES_ES, discover_period_folders
 
@@ -32,7 +33,7 @@ def _canonical_month(month_name: str) -> tuple[int, str]:
 
 
 def _month_dir(year: int, month_name: str) -> str:
-    return os.path.join(config.RAIZ, str(year), month_name)
+    return ruta_mes(config.RAIZ, year, month_name)
 
 
 def _safe_under_raiz(path: str) -> bool:

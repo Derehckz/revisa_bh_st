@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import config
+from domain.periods import normalizar_mes, ruta_mes
 import final_report
 import monthly_checklist
 from db import audit
@@ -19,7 +20,7 @@ from sqlalchemy import select
 
 
 def _month_dir(year: int, month: str) -> str:
-    return os.path.join(config.RAIZ, str(year), str(month).strip())
+    return ruta_mes(config.RAIZ, year, month)
 
 
 def _freeze_dir(year: int, month: str) -> str:
@@ -215,7 +216,7 @@ def close_period(year: int, month: str, *, operator: str | None = None, force: b
 
 
 def reopen_period(year: int, month: str, *, operator: str | None = None) -> dict[str, Any]:
-    month_norm = str(month).strip().capitalize()
+    month_norm = normalizar_mes(month) or str(month).strip().capitalize()
     year_int = int(year)
     with SessionLocal() as session:
         periodo = session.execute(
@@ -226,7 +227,8 @@ def reopen_period(year: int, month: str, *, operator: str | None = None) -> dict
         if not is_closed_status(periodo.estado):
             raise ValueError(f"El período {month_norm} {year_int} no está cerrado.")
         periodo.estado = "abierto"
-        # Conservamos closed_at/informe_frozen_at históricos como rastro; el estado manda.
+        # closed_at queda como rastro; el informe deja de estar congelado porque el mes puede cambiar.
+        periodo.informe_frozen_at = None
         session.commit()
 
     audit.record_event(

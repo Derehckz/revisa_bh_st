@@ -1,11 +1,6 @@
 import os
-import sys
 
 _REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-_LIB = os.path.join(_REPO, "lib")
-for p in (_LIB, _REPO):
-    if p not in sys.path:
-        sys.path.insert(0, p)
 
 import stage_commands
 
@@ -69,8 +64,8 @@ def test_send_defaults_are_preview():
 
 
 def test_stage0_blocks_regeneration_after_send(tmp_path, monkeypatch):
-    import pandas as pd
     import config
+    import pandas as pd
 
     month_dir = tmp_path / "2026" / "Diciembre"
     month_dir.mkdir(parents=True)

@@ -1,6 +1,8 @@
 """Controles de seguridad y configuracion HTTP para API."""
 from __future__ import annotations
 
+import hmac
+import re
 import threading
 import time
 from collections import defaultdict, deque
@@ -42,7 +44,7 @@ def require_api_key(x_api_key: str | None = Header(default=None)) -> None:
                 "details": {"required_env": "BH_API_KEY o BH_API_KEYS"},
             },
         )
-    if not x_api_key or x_api_key not in valid_keys:
+    if not x_api_key or not _key_valida(x_api_key, valid_keys):
         raise HTTPException(
             status_code=401,
             detail={
@@ -51,6 +53,28 @@ def require_api_key(x_api_key: str | None = Header(default=None)) -> None:
                 "details": {},
             },
         )
+
+
+ID_PATTERN = r"^[a-f0-9]{12}$"
+_ID_RE = re.compile(ID_PATTERN)
+
+
+def is_valid_id(value: str | None) -> bool:
+    """job_id y session_id: uuid4().hex[:12]."""
+    return bool(value) and bool(_ID_RE.fullmatch(value))
+
+
+def key_valida(candidata: str | None, valid_keys: set[str] | None = None) -> bool:
+    keys = get_api_keys() if valid_keys is None else valid_keys
+    return bool(candidata) and _key_valida(candidata, keys)
+
+
+def _key_valida(candidata: str, valid_keys: set[str]) -> bool:
+    recibida = candidata.encode("utf-8")
+    ok = False
+    for key in valid_keys:
+        ok |= hmac.compare_digest(recibida, key.encode("utf-8"))
+    return ok
 
 
 def get_operator_name(x_operator_name: str | None = Header(default=None)) -> str | None:
@@ -97,17 +121,27 @@ def _is_rate_limit_enabled() -> bool:
     return raw in {"1", "true", "yes", "y", "si", "s"}
 
 
-def check_rate_limit(client_ip: str, api_key: str | None) -> dict:
+_PRUNE_THRESHOLD = 256
+
+
+def _prune_buckets(window_start: float) -> None:
+    for key in [k for k, b in _RATE_BUCKETS.items() if not b or b[-1] < window_start]:
+        del _RATE_BUCKETS[key]
+
+
+def check_rate_limit(client_ip: str, api_key: str | None = None) -> dict:
+    """Límite por IP: la key no entra en el bucket, así rotar keys inválidas no lo evade."""
     if not _is_rate_limit_enabled():
         return {"limited": False}
 
     max_requests, window_seconds = _get_rate_config()
-    safe_key = api_key.strip() if api_key else "no-key"
-    bucket_key = f"{client_ip}|{safe_key}"
+    bucket_key = client_ip or "unknown"
     now = time.monotonic()
     window_start = now - window_seconds
 
     with _RATE_LOCK:
+        if len(_RATE_BUCKETS) > _PRUNE_THRESHOLD:
+            _prune_buckets(window_start)
         bucket = _RATE_BUCKETS[bucket_key]
         while bucket and bucket[0] < window_start:
             bucket.popleft()
